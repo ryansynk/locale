@@ -1,0 +1,22 @@
+# MMseqs2 alignment baseline on sra4571. One database over all 4571
+# accessions' contigs (~296 GB of FASTA, 172.7 Gbp; indexes/sra4571/mmseqs/db).
+# mmseqs splits the k-mer index automatically to fit node memory (sra500 ran
+# as 5 splits; expect ~55-60 here, ~2.3 TB on disk). max_seqs is the
+# prefilter cap per query across the whole database. Nucleotide search aligns
+# both strands by default; no flag needed.
+# Launch: slurm_scripts/perlmutter_sra4571_mmseqs.sbatch (one CPU node).
+model:
+  name: mmseqs
+  executable: /pscratch/sd/r/rsynk/mmseqs/bin/mmseqs
+  max_seqs: 300
+  label: mmseqs
+  search_label: default
+
+# Same local bundle and query draw (1000 queries, seed 1337) as
+# perlmutter_locale_sra4571_endwin0_minlen100.yaml.
+dataset_name: sra4571
+dataset_dir: /pscratch/sd/r/rsynk/locale-data/constructed/sra4571/bundle
+index_dir: /pscratch/sd/r/rsynk/locale/benchmark/indexes/sra4571
+results_dir: /pscratch/sd/r/rsynk/locale/benchmark/results/sra4571
+mutation_rate: 0.0
+num_queries: 1000
