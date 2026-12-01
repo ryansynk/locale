@@ -1,0 +1,66 @@
+# LOCALE l6e9itq9/21380 (5-epoch Badread-fixed run, lr 1e-4, projection head,
+# 256-d) on sra500v2 with LCP chunking of the index, exact top-100 over both
+# strands. Counterpart of perlmutter_locale_l6e9itq9_w128_sra500v2.yaml, which
+# is the same checkpoint over 128 bp / stride-64 windows; its twin with the
+# other coreless-contig rule is biowulf_locale_l6e9itq9_lcp5_whole_sra500v2.yaml.
+#
+# Chunking (chunking: lcp, src/dense_index.py chunk_spans), per contig of at
+# least 150 bp (shorter ones are not embedded, cores or not):
+#   - every LCP core at level 5 is one vector, embedded as is. Cores run about
+#     90-290 bp (median ~146), so most are longer than the 128 bp the encoder
+#     was trained at; nothing is truncated.
+#   - when more than 30 bp at a contig's start are in no core, its first
+#     128 bp are added; likewise its last 128 bp.
+#   - a contig with no level-5 core is cut by the stride rule: 128 bp windows
+#     at stride 64 plus the end window when more than 30 bp of its tail would
+#     go uncovered (lcp_short_contig: window).
+# Forward strand only on the index side; queries are embedded as before
+# (whole or in 128 bp pieces, both strands).
+#
+# Needs the lcptools shim (src/lcp.py), built once per checkout:
+#   cd benchmark && uv run python -m src.lcp --source /path/to/lcptools
+# The lcptools commit and build settings are part of the encoder identity.
+#
+# Biowulf specifics (see biowulf_locale_4svch81s_w128_sra500v2.yaml):
+#   - contigs, checkpoint, index and results live under /data/synkrp
+#   - batch_size 3500 per GPU worker, the value of the 128 bp H200 config
+#     (6.9 GB peak there). A batch is padded to its longest chunk, which is at
+#     most 459 bp here, so the worst batch is under 4x that. batch_size is not
+#     part of the index identity.
+#   - counted 2026-12-01 with this chunking over the 500 accessions:
+#     122,494,811 chunks (the same 63,395,586 cores and 15,642,575 start/end
+#     chunks; the 34,274,732 coreless contigs become 43,456,650 windows)
+#     -> ~125 GB fp32 embeddings.fbin.
+#     The build parses every contig twice (parallel pre-count, then serially
+#     while feeding the GPUs), ~8 CPU-minutes per pass.
+# One 8x H200 node, --num_shards 1:
+#   CONFIG=configs/sra500/biowulf_locale_l6e9itq9_lcp5_window_sra500v2.yaml \
+#       sbatch slurm_scripts/biowulf_sra500.sbatch
+model:
+  encoder:
+    name: locale
+    checkpoint_path: /data/synkrp/locale/checkpoints/l6e9itq9/checkpoint21380.pth.tar
+    pooling: mean
+    chunking: lcp
+    lcp_level: 5
+    lcp_short_contig: window
+    max_seq_len: 128
+    chunk_overlap: 64
+    end_window_min_tail_bp: 30
+    min_seq_len: 150
+    project: true
+    batch_size: 3500
+    device: cuda
+    both_strands: true
+  index:
+    engine: exact
+    top_k: 100
+  encoder_label: locale@l6e9itq9-proj-lcp5-window-endwin30-minlen150
+  index_label: exact
+  search_label: top100
+
+dataset_name: sra500v2
+dataset_dir: /data/synkrp/locale-data/constructed/sra500/bundle
+index_dir: /data/synkrp/locale/benchmark/indexes/sra500
+results_dir: /data/synkrp/locale/benchmark/results/sra500
+mutation_rate: 0.0

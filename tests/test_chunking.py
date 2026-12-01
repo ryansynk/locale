@@ -299,3 +299,50 @@ class TestMinSeqLen:
         ]
         with pytest.raises(ValueError, match="accession order"):
             complete_meta_rows(rows, ["A", "B"])
+
+
+# ---------------------------------------------------------------------------
+# build workers encode a submission in length order (less padding) and must
+# hand the rows back in the order they were given
+# ---------------------------------------------------------------------------
+
+
+class _RecordingEncoder:
+    """Embeds a sequence as [its length, its count of A]; records what it saw."""
+
+    def __init__(self):
+        self.seen: list[str] = []
+
+    def encode(self, sequences):
+        import torch
+
+        self.seen = list(sequences)
+        return torch.tensor([[float(len(s)), float(s.count("A"))] for s in sequences])
+
+
+class TestEncodeLengthSorted:
+    def test_rows_come_back_in_input_order(self):
+        import random
+
+        from src.dense_index import _encode_length_sorted
+
+        rng = random.Random(0)
+        seqs = [
+            "".join(rng.choice("ACGT") for _ in range(rng.randint(1, 400)))
+            for _ in range(500)
+        ]
+        enc = _RecordingEncoder()
+        out = _encode_length_sorted(enc, seqs)
+        assert out.tolist() == [[float(len(s)), float(s.count("A"))] for s in seqs]
+        # and the encoder was fed in length order
+        lens = [len(s) for s in enc.seen]
+        assert lens == sorted(lens)
+        assert sorted(enc.seen) == sorted(seqs)
+
+    def test_equal_lengths_are_not_reordered(self):
+        from src.dense_index import _encode_length_sorted
+
+        seqs = ["ACGT", "TTTT", "AAAA", "CAGA"]
+        enc = _RecordingEncoder()
+        _encode_length_sorted(enc, seqs)
+        assert enc.seen == seqs

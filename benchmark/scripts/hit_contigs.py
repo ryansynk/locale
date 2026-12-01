@@ -30,11 +30,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # benchmark/, for 
 
 from run_benchmark import results_path  # noqa: E402
 from src.config import DONE_FILE, DenseMethod, ExperimentConfig, read_config  # noqa: E402
-from src.dense_index import _chunks_for_length  # noqa: E402
+from src.dense_index import count_chunks  # noqa: E402
 
 
 def load_run(bench_config: str) -> tuple[ExperimentConfig, tuple]:
-    """The run's config and its index's chunking (W, step, end_tail, min_len)."""
+    """The run's config and its index's chunking, as count_chunks' arguments:
+    (W, overlap, end_tail, min_len, chunking, lcp_level, lcp_short_contig)."""
     cfg = CLI(ExperimentConfig, as_positional=False, args=["--config", bench_config])
     if not isinstance(cfg.model, DenseMethod):
         raise ValueError(f"{bench_config}: not a dense method")
@@ -42,9 +43,25 @@ def load_run(bench_config: str) -> tuple[ExperimentConfig, tuple]:
     if not (index_path / DONE_FILE).exists():
         raise FileNotFoundError(f"{index_path} is not .done")
     ident = read_config(index_path)
-    w = ident["max_seq_len"]
-    step = w - ident["chunk_overlap"]
-    return cfg, (w, step, ident.get("end_window_min_tail_bp"), ident.get("min_seq_len"))
+    chunking = ident.get("chunking", "stride")
+    if chunking == "lcp":
+        from src import lcp
+
+        # Cores depend on the lcptools build; a different one replays other rows.
+        if ident.get("lcptools") != lcp.version():
+            raise ValueError(
+                f"{index_path} was built with lcptools {ident.get('lcptools')}, "
+                f"this checkout has {lcp.version()}"
+            )
+    return cfg, (
+        ident["max_seq_len"],
+        ident["chunk_overlap"],
+        ident.get("end_window_min_tail_bp"),
+        ident.get("min_seq_len"),
+        chunking,
+        ident.get("lcp_level", 5),
+        ident.get("lcp_short_contig", "whole"),
+    )
 
 
 def hit_windows(cfg: ExperimentConfig) -> dict[str, list[int]]:
@@ -75,10 +92,10 @@ def hit_windows(cfg: ExperimentConfig) -> dict[str, list[int]]:
 
 def replay_accession(chunking: tuple, path: str, wanted: list[int]) -> set[str]:
     """Contig ids of the sorted wanted rows, walking the FASTA in fbin row
-    order and counting windows per contig with the index's rule."""
+    order and counting chunks per contig with the index's rule."""
     found, end, j = set(), 0, 0
     for rec in SeqIO.parse(path, "fasta"):
-        end += _chunks_for_length(len(rec.seq), *chunking)
+        end += count_chunks(str(rec.seq), *chunking)
         while j < len(wanted) and wanted[j] < end:
             found.add(str(rec.id))
             j += 1

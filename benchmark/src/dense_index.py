@@ -90,19 +90,186 @@ def _chunks_for_length(
     return n
 
 
+def _stride_spans(
+    seq_len: int,
+    chunk_size: int,
+    step_size: int,
+    end_window_min_tail_bp: int | None,
+) -> list[tuple[int, int]]:
+    """Stride chunks of one sequence as [start, end) spans: the whole sequence
+    if it fits in chunk_size, otherwise the strided windows plus the
+    end-aligned one when the uncovered tail exceeds end_window_min_tail_bp."""
+    if seq_len <= chunk_size:
+        return [(0, seq_len)]
+    spans = [
+        (i, i + chunk_size) for i in range(0, seq_len - chunk_size + 1, step_size)
+    ]
+    if (
+        end_window_min_tail_bp is not None
+        and _end_tail(seq_len, chunk_size, step_size) > end_window_min_tail_bp
+    ):
+        spans.append((seq_len - chunk_size, seq_len))
+    return spans
+
+
+def _lcp_spans(
+    seq: str,
+    chunk_size: int,
+    step_size: int,
+    end_window_min_tail_bp: int | None,
+    lcp_level: int,
+    lcp_short_contig: str,
+) -> list[tuple[int, int]]:
+    """LCP chunks of one sequence as [start, end) spans.
+
+    Every core at lcp_level is a chunk, whatever its length. Cores leave some
+    bp uncovered at both ends of the sequence; when the uncovered head is
+    longer than end_window_min_tail_bp, the first chunk_size bp (or the whole
+    head, if longer) are added as a start chunk, and likewise the last
+    chunk_size bp for the tail. A sequence so short that both would be the
+    whole of it gets that chunk once. Order: start chunk, cores, end chunk.
+
+    A sequence with no cores is one chunk (lcp_short_contig "whole") or is cut
+    by the stride rule ("window").
+    """
+    from . import lcp  # lazy: stride indexes never touch lcptools
+
+    n = len(seq)
+    cores = lcp.cores(seq, lcp_level)
+    if not cores:
+        if lcp_short_contig == "whole":
+            return [(0, n)]
+        if lcp_short_contig == "window":
+            return _stride_spans(n, chunk_size, step_size, end_window_min_tail_bp)
+        raise ValueError(f"Incorrect lcp_short_contig received: {lcp_short_contig}")
+    spans: list[tuple[int, int]] = []
+    head = cores[0][0]
+    tail = n - cores[-1][1]
+    start_chunk = end_chunk = None
+    if end_window_min_tail_bp is not None:
+        if head > end_window_min_tail_bp:
+            start_chunk = (0, min(n, max(chunk_size, head)))
+        if tail > end_window_min_tail_bp:
+            end_chunk = (max(0, n - max(chunk_size, tail)), n)
+    if start_chunk is not None:
+        spans.append(start_chunk)
+    spans.extend(cores)
+    if end_chunk is not None and end_chunk != start_chunk:
+        spans.append(end_chunk)
+    return spans
+
+
+def chunk_spans(
+    seq: str,
+    chunk_size: int,
+    chunk_overlap: int,
+    end_window_min_tail_bp: int | None = None,
+    min_seq_len: int | None = None,
+    chunking: str = "stride",
+    lcp_level: int = 5,
+    lcp_short_contig: str = "whole",
+) -> list[tuple[int, int]]:
+    """The chunks of one contig, as [start, end) spans in fbin row order.
+
+    This is the one place that decides a contig's chunks, for both chunking
+    modes: iter_chunks slices with it, and every count of an index's rows
+    (the build's pre-count, scripts replaying fbin rows) must agree with its
+    length. A contig shorter than min_seq_len (when set) has none.
+    """
+    step_size = chunk_size - chunk_overlap
+    if chunk_size <= 0:
+        raise ValueError("Chunk size (c) must be greater than 0.")
+    if step_size <= 0:
+        raise ValueError("The overlap must be strictly less than the chunk size.")
+    if min_seq_len is not None and len(seq) < min_seq_len:
+        return []
+    if chunking == "stride":
+        return _stride_spans(len(seq), chunk_size, step_size, end_window_min_tail_bp)
+    if chunking == "lcp":
+        return _lcp_spans(
+            seq,
+            chunk_size,
+            step_size,
+            end_window_min_tail_bp,
+            lcp_level,
+            lcp_short_contig,
+        )
+    raise ValueError(f"Incorrect chunking received: {chunking}")
+
+
+def count_chunks(
+    seq: str,
+    chunk_size: int,
+    chunk_overlap: int,
+    end_window_min_tail_bp: int | None = None,
+    min_seq_len: int | None = None,
+    chunking: str = "stride",
+    lcp_level: int = 5,
+    lcp_short_contig: str = "whole",
+) -> int:
+    """len(chunk_spans(...)). Stride counts from the length alone
+    (_chunks_for_length, tested equal); lcp has to parse the sequence."""
+    if chunking == "stride":
+        return _chunks_for_length(
+            len(seq),
+            chunk_size,
+            chunk_size - chunk_overlap,
+            end_window_min_tail_bp,
+            min_seq_len,
+        )
+    return len(
+        chunk_spans(
+            seq,
+            chunk_size,
+            chunk_overlap,
+            end_window_min_tail_bp,
+            min_seq_len,
+            chunking,
+            lcp_level,
+            lcp_short_contig,
+        )
+    )
+
+
+def _fasta_sequences(fasta_path):
+    """Each record's sequence, exactly as iter_chunks sees it."""
+    for record in SeqIO.parse(fasta_path, "fasta"):
+        yield str(record.seq)
+
+
 def _count_file_chunks(
     fasta_path: str,
     chunk_size: int,
     step_size: int,
     end_window_min_tail_bp: int | None = None,
     min_seq_len: int | None = None,
+    chunking: str = "stride",
+    lcp_level: int = 5,
+    lcp_short_contig: str = "whole",
 ) -> int:
     """Count the chunks one FASTA contributes without materializing any of them.
 
-    Plain text scan instead of SeqIO: only per-record sequence lengths are
-    needed, and Logan assemblies can have >10M records per file, where
+    Stride: plain text scan instead of SeqIO: only per-record sequence lengths
+    are needed, and Logan assemblies can have >10M records per file, where
     SeqRecord construction alone dominates the runtime.
+
+    lcp: the chunks depend on the sequence, so every contig is read the way
+    iter_chunks reads it and parsed with the same chunk_spans.
     """
+    if chunking != "stride":
+        return sum(
+            count_chunks(
+                seq,
+                chunk_size,
+                chunk_size - step_size,
+                end_window_min_tail_bp,
+                min_seq_len,
+                chunking,
+                lcp_level,
+                lcp_short_contig,
+            )
+            for seq in _fasta_sequences(fasta_path)
+        )
     total = 0
     seq_len = 0
     in_record = False
@@ -131,11 +298,21 @@ def count_total_chunks(
     chunk_overlap: int,
     end_window_min_tail_bp: int | None = None,
     min_seq_len: int | None = None,
+    chunking: str = "stride",
+    lcp_level: int = 5,
+    lcp_short_contig: str = "whole",
 ) -> int:
-    """Parallel arithmetic replacement for `sum(1 for _ in iter_chunks(...))`."""
+    """Parallel replacement for `sum(1 for _ in iter_chunks(...))`: arithmetic
+    on contig lengths under stride, a parse of every contig under lcp."""
     step_size = chunk_size - chunk_overlap
     if step_size <= 0:
         raise ValueError("The overlap must be strictly less than the chunk size.")
+    if chunking == "lcp":
+        from . import lcp
+
+        # Fail here, once, rather than in every worker.
+        if not lcp.available():
+            raise lcp.LcpUnavailable(lcp._hint())
     # Fork, not spawn: workers only read files (no torch/CUDA use), and fork
     # skips re-importing this module's heavy dependencies in every worker.
     num_workers = min(len(accessions), len(os.sched_getaffinity(0)))
@@ -150,6 +327,9 @@ def count_total_chunks(
                 step_size,
                 end_window_min_tail_bp,
                 min_seq_len,
+                chunking,
+                lcp_level,
+                lcp_short_contig,
             )
             for acc in accessions
         ]
@@ -166,30 +346,28 @@ def iter_chunks(
     chunk_overlap: int,
     end_window_min_tail_bp: int | None = None,
     min_seq_len: int | None = None,
+    chunking: str = "stride",
+    lcp_level: int = 5,
+    lcp_short_contig: str = "whole",
 ):
     """Yield (srr_id, sequence_chunk) for every chunk across all accessions,
-    in file order: the fbin row order of a build. Contigs shorter than
-    min_seq_len (when set) are skipped; contigs of at most chunk_size pass
-    through whole; longer ones are cut by chunk_sequence. _chunks_for_length
-    must count exactly what this yields."""
+    in file order: the fbin row order of a build. chunk_spans decides each
+    contig's chunks; the build's pre-count must count exactly what this
+    yields."""
     for accession in accessions:
         srr_id = accession.parent.stem
-        for record in SeqIO.parse(accession, "fasta"):
-            seq = str(record.seq)
-            if min_seq_len is not None and len(seq) < min_seq_len:
-                continue
-            if len(seq) <= chunk_size:
-                yield srr_id, seq
-            else:
-                for chunk in chunk_sequence(
-                    seq,
-                    str(record.id),
-                    chunk_size,
-                    chunk_overlap,
-                    "stride",
-                    end_window_min_tail_bp,
-                ):
-                    yield srr_id, chunk
+        for seq in _fasta_sequences(accession):
+            for start, end in chunk_spans(
+                seq,
+                chunk_size,
+                chunk_overlap,
+                end_window_min_tail_bp,
+                min_seq_len,
+                chunking,
+                lcp_level,
+                lcp_short_contig,
+            ):
+                yield srr_id, seq[start:end]
 
 
 def complete_meta_rows(rows: list[dict], srr_ids: list[str]) -> list[dict]:
@@ -243,6 +421,23 @@ def _init_worker(encoder_cfg, gpu_queue):
     _worker_encoder = DenseEncoder(local_cfg)
 
 
+def _encode_length_sorted(encoder, sequences: list[str]) -> torch.Tensor:
+    """encoder.encode(sequences), on CPU, in the order given.
+
+    The encoder pads each of its batches to the longest sequence in it. LCP
+    chunks vary in length (about 90-460 bp on sra500), so in build order
+    nearly every batch is padded to its few longest chunks, about twice the
+    real sequence. Encoding in length order keeps similar lengths together;
+    the rows are put back in the given order afterwards. Equal-length input
+    (stride windows) is left in place by the stable sort.
+    """
+    order = sorted(range(len(sequences)), key=lambda i: len(sequences[i]))
+    embeddings = encoder.encode([sequences[i] for i in order]).cpu()
+    out = torch.empty_like(embeddings)
+    out[torch.as_tensor(order, dtype=torch.long)] = embeddings
+    return out
+
+
 def _process_sequence_batch(batch):
     """Encodes a batch of (srr_id, sequence) tuples."""
     global _worker_encoder
@@ -254,7 +449,7 @@ def _process_sequence_batch(batch):
 
         # Encode the batch (encoder.encode handles its own internal batching if needed,
         # but ideally this function's batch size matches your optimal GPU batch size)
-        embeddings = _worker_encoder.encode(sequences).cpu()
+        embeddings = _encode_length_sorted(_worker_encoder, sequences)
 
         # Return the mapping to be re-assembled by the main process
         return srr_ids, embeddings
@@ -289,7 +484,8 @@ class DenseIndex(BaseIndex):
             # this process stays off CUDA (the cards are ~97% full of index).
             enc_cfg.device = "cpu"
         self.model = DenseEncoder(enc_cfg)
-        # stride is the only supported chunking mode (legacy column in run_benchmark).
+        # Legacy column in run_benchmark, "stride" whatever the index's
+        # chunking; the chunking itself is encoder_cfg.chunking.
         self.chunk_type: Literal["stride"] = "stride"
         self.chunk_overlap: int = cfg.model.encoder.chunk_overlap
         self.end_window_min_tail_bp: int | None = (
@@ -325,12 +521,18 @@ class DenseIndex(BaseIndex):
 
     def _iter_chunks(self, accessions: list[Path]):
         """Yield (srr_id, sequence_chunk) for every chunk across all accessions."""
-        yield from iter_chunks(
-            accessions,
+        yield from iter_chunks(accessions, *self._chunk_args())
+
+    def _chunk_args(self) -> tuple:
+        """The chunking arguments iter_chunks and count_total_chunks share."""
+        return (
             self.encoder_cfg.max_seq_len,
             self.chunk_overlap,
             self.end_window_min_tail_bp,
             self.min_seq_len,
+            self.encoder_cfg.chunking,
+            self.encoder_cfg.lcp_level,
+            self.encoder_cfg.lcp_short_contig,
         )
 
     def build(self, accessions: list[Path], index_path: Path):
@@ -342,14 +544,8 @@ class DenseIndex(BaseIndex):
         if num_gpus == 0:
             raise RuntimeError("No GPUs available for building the index.")
 
-        print("Pre-counting chunks (parallel length scan)...")
-        total_chunks = count_total_chunks(
-            accessions,
-            self.encoder_cfg.max_seq_len,
-            self.chunk_overlap,
-            self.end_window_min_tail_bp,
-            self.min_seq_len,
-        )
+        print(f"Pre-counting chunks ({self.encoder_cfg.chunking}, parallel scan)...")
+        total_chunks = count_total_chunks(accessions, *self._chunk_args())
         print(f"Total chunks: {total_chunks:,}")
 
         embed_dim = self.model.encode(["ACGT"]).shape[1]
@@ -434,6 +630,16 @@ class DenseIndex(BaseIndex):
 
         raw_mmap.flush()
         del raw_mmap
+
+        # The fbin was allocated for total_chunks rows. Fewer written means a
+        # batch was lost (a failed or dead worker) or the pre-count and the
+        # chunking disagree; either way the file's tail is not embeddings.
+        if offset != total_chunks:
+            raise RuntimeError(
+                f"Build wrote {offset:,} vectors but the pre-count was "
+                f"{total_chunks:,}: {index_path / 'embeddings.fbin'} is incomplete "
+                "or mis-sized and must not be used."
+            )
 
         # Merge consecutive rows for the same accession into single entries
         # (a batch boundary may split one accession across two consecutive rows).
