@@ -65,6 +65,16 @@ flash = [
 evo2 = [
     "evo2>=0.5.5",
 ]
+# LCP (locally consistent parsing) chunking in benchmark/src/dense_index.py.
+# lcptools is a C library with no Python package: this installs the in-repo
+# shim (benchmark/lcp_shim), which downloads lcptools at a pinned commit and
+# compiles it, so the install needs git, a C compiler and network access.
+# benchmark/src/lcp.py imports it lazily and errors with an install hint if
+# it is missing; `uv run python -m src.lcp` (from benchmark/) builds the same
+# library in place without the extra.
+lcp = [
+    "locale-lcp-shim",
+]
 dev = [
     "pytest",
     "black",
@@ -86,6 +96,7 @@ url = "https://pypi.nvidia.com"
 explicit = true
 
 [tool.uv.sources]
+locale-lcp-shim = { path = "benchmark/lcp_shim", editable = false }
 metagraph-api = { git = "https://github.com/ratschlab/metagraph.git", subdirectory = "metagraph/api/python" }
 torch = { index = "pytorch"}
 cuvs-cu12 = { index = "nvidia" }

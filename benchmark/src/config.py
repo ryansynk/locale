@@ -77,7 +77,28 @@ class EncoderConfig:
     name: Literal["locale", "dna2vec", "llmed", "dnaberts", "dnabert2"]
     checkpoint_path: str | None = None  # locale only; None = PAPER_CHECKPOINT
     pooling: str = "mean"
+    # How a contig becomes chunks.
+    #   stride: fixed max_seq_len windows every (max_seq_len - chunk_overlap) bp.
+    #   lcp: the contig's LCP (locally consistent parsing) cores at lcp_level,
+    #     each embedded as is whatever its length, plus the fallbacks below
+    #     for what the cores leave out. Needs the `lcp` extra (src/lcp.py).
+    # Under lcp the fields below keep their names but apply to the fallbacks;
+    # each one says how.
+    chunking: Literal["stride", "lcp"] = "stride"
+    # lcp only. Each level merges the cores of the one below, so cores get
+    # longer and fewer: at level 5 they run about 90-300 bp (median ~145) and
+    # a contig under ~200 bp usually has none.
+    lcp_level: int = 5
+    # lcp only: what to do with a contig that has no cores at lcp_level.
+    #   whole: embed the contig as one chunk, whatever its length.
+    #   window: cut it as stride chunking would (max_seq_len, chunk_overlap,
+    #     end_window_min_tail_bp), or pass it whole if it fits in max_seq_len.
+    lcp_short_contig: Literal["whole", "window"] = "whole"
+    # stride: window length. lcp: length of the start/end chunks and of the
+    # windows over coreless contigs; cores and whole contigs are not cut to it.
     max_seq_len: int = 256
+    # stride: overlap of consecutive windows. lcp: the same, for the windows
+    # over coreless contigs (lcp_short_contig: window); otherwise unused.
     chunk_overlap: int = 150
     # Contigs longer than max_seq_len are cut into strided windows that must
     # fit whole, which leaves up to (max_seq_len - chunk_overlap - 1) bp at
@@ -85,6 +106,13 @@ class EncoderConfig:
     # this many bp, one extra window aligned to the contig's end
     # (seq[-max_seq_len:]) is added; None never adds it (the original
     # chunking, which every index before 2026-10-13 was built with).
+    #
+    # lcp: cores cover a contig without gaps from the first core's start to
+    # the last one's end, but leave some bp at both ends of the contig in no
+    # core. When more than this many bp are uncovered at an end, one chunk
+    # anchored there is added: the contig's first (or last) max_seq_len bp, or
+    # the whole uncovered stretch if that is longer. None adds neither. It is
+    # also the end-window threshold of the windows over coreless contigs.
     end_window_min_tail_bp: int | None = None
     # Contigs shorter than this many bp are not embedded at all (None: embed
     # everything, the original behaviour). Only whole contigs can be this
@@ -92,6 +120,9 @@ class EncoderConfig:
     # filter never touches the chunking of longer contigs. An accession
     # whose contigs are all shorter keeps a zero-row entry in meta.parquet.
     # Index-side only: queries are never filtered.
+    #
+    # lcp: the same cutoff, applied before parsing. It may exceed max_seq_len
+    # there, since chunks are not tied to that length.
     min_seq_len: int | None = None
     # Embed through the checkpoint's projection head (the space the
     # contrastive loss trained, of dimension model_args["dim"]) instead of
@@ -118,6 +149,17 @@ class EncoderConfig:
         if self.chunk_overlap >= self.max_seq_len:
             raise ValueError("chunk_overlap must be strictly less than max_seq_len")
         step = self.max_seq_len - self.chunk_overlap
+        if self.chunking not in ("stride", "lcp"):
+            raise ValueError(f"chunking expected: stride or lcp. Got = {self.chunking}")
+        if self.chunking == "lcp":
+            self._check_lcp()
+            return
+        if self.lcp_level != 5 or self.lcp_short_contig != "whole":
+            # Silently ignoring them would build a stride index under a config
+            # that reads as an LCP one.
+            raise ValueError(
+                "lcp_level and lcp_short_contig only apply with chunking: lcp"
+            )
         if self.end_window_min_tail_bp is not None and not (
             0 <= self.end_window_min_tail_bp < step - 1
         ):
@@ -135,6 +177,24 @@ class EncoderConfig:
                 f"min_seq_len must be in (0, max_seq_len={self.max_seq_len}], "
                 f"got {self.min_seq_len}"
             )
+
+    def _check_lcp(self) -> None:
+        """Field checks under chunking: lcp. The stride bounds on
+        end_window_min_tail_bp and min_seq_len come from every chunk being
+        max_seq_len long, which does not hold here."""
+        if self.lcp_level < 1:
+            raise ValueError(f"lcp_level must be at least 1, got {self.lcp_level}")
+        if self.lcp_short_contig not in ("whole", "window"):
+            raise ValueError(
+                f"lcp_short_contig expected: whole or window. Got = {self.lcp_short_contig}"
+            )
+        if self.end_window_min_tail_bp is not None and self.end_window_min_tail_bp < 0:
+            raise ValueError(
+                "end_window_min_tail_bp must be at least 0, "
+                f"got {self.end_window_min_tail_bp}"
+            )
+        if self.min_seq_len is not None and self.min_seq_len <= 0:
+            raise ValueError(f"min_seq_len must be positive, got {self.min_seq_len}")
 
     def checkpoint(self) -> tuple[str | None, int | None]:
         """(run id, step) of the checkpoint; (None, None) for pretrained encoders."""
@@ -167,6 +227,19 @@ class EncoderConfig:
                 else {}
             ),
             **({"project": True} if self.project else {}),
+            # Only under lcp, so every stride index keeps its identity. The
+            # cores depend on the lcptools version, so that is part of it.
+            **(self._lcp_identity() if self.chunking == "lcp" else {}),
+        }
+
+    def _lcp_identity(self) -> dict:
+        from . import lcp  # lazy: stride configs never touch lcptools
+
+        return {
+            "chunking": "lcp",
+            "lcp_level": self.lcp_level,
+            "lcp_short_contig": self.lcp_short_contig,
+            "lcptools": lcp.version(),
         }
 
 

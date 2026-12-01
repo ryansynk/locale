@@ -21,7 +21,15 @@ All commands below should be prefixed with `uv run`.
 |---|---|---|
 | `flash` | `uv sync --extra flash` | Faster attention on DNABERT-2. **Requires Python 3.11 + CUDA 12 + torch 2.6** — the wheel is pinned to that exact combination. |
 | `evo2` | `uv sync --extra evo2` | The Evo2 baseline only. |
+| `lcp` | `uv sync --extra lcp` | LCP chunking in the benchmark. Downloads and compiles [lcptools](https://github.com/BilkentCompGen/lcptools) at a pinned commit, so it needs `git`, a C compiler and network access. |
 | `dev` | `uv sync --extra dev` | Tests (`pytest`), linting. |
+
+`uv sync` removes extras that are not named, so list every one you use
+together, e.g. `uv sync --extra dev --extra lcp`.
+
+If the `lcp` extra will not build (no network inside the build, say), the same
+library can be built in place: `cd benchmark && uv run python -m src.lcp`, or
+`uv run python -m src.lcp --source /path/to/lcptools` from an existing checkout.
 
 Without `flash`, attention falls back to the model's native path. ALiBi is still
 applied, so embeddings remain valid, but throughput is lower and fp16 numerics

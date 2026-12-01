@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "locale-lcp-shim"
+version = "0.1.0"
+description = "lcptools (locally consistent parsing) compiled for the benchmark's LCP chunking"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+
+[tool.setuptools]
+packages = ["locale_lcp_shim"]
+
+[tool.setuptools.package-data]
+locale_lcp_shim = ["lcp_shim.c"]

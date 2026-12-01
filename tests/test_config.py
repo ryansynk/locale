@@ -103,6 +103,141 @@ class TestEncoderConfig:
             EncoderConfig(name="locale", max_seq_len=100, chunk_overlap=100)
 
 
+class TestLcpChunking:
+    def test_stride_is_the_default_and_adds_nothing_to_the_identity(self):
+        # Every index built before chunking existed must keep its identity.
+        enc = EncoderConfig(name="locale")
+        assert enc.chunking == "stride"
+        assert not {"chunking", "lcp_level", "lcp_short_contig", "lcptools"} & set(
+            enc.identity()
+        )
+
+    def test_lcp_identity_carries_the_chunking_and_the_lcptools_version(self):
+        enc = EncoderConfig(name="locale", chunking="lcp")
+        ident = enc.identity()
+        assert ident["chunking"] == "lcp"
+        assert ident["lcp_level"] == 5
+        assert ident["lcp_short_contig"] == "whole"
+        assert len(ident["lcptools"]["lcptools_commit"]) == 40
+        assert ident["lcptools"]["lcptools_config"] == {
+            "LABEL": 32,
+            "POS": 32,
+            "DCT": 1,
+        }
+
+    def test_lcp_knobs_change_the_identity(self):
+        base = EncoderConfig(name="locale", chunking="lcp").identity()
+        for changed in (
+            EncoderConfig(name="locale", chunking="lcp", lcp_level=4),
+            EncoderConfig(name="locale", chunking="lcp", lcp_short_contig="window"),
+            EncoderConfig(name="locale"),
+        ):
+            assert changed.identity() != base
+
+    def test_lcp_identity_does_not_need_the_library(self, monkeypatch):
+        # A search over a finished index parses nothing; without the shim the
+        # identity falls back to the pinned lcptools version.
+        from src import lcp
+
+        built = lcp.version()
+        monkeypatch.setattr(lcp, "available", lambda: False)
+        ident = EncoderConfig(name="locale", chunking="lcp").identity()
+        assert len(ident["lcptools"]["lcptools_commit"]) == 40
+        if built["lcptools_commit"] == ident["lcptools"]["lcptools_commit"]:
+            assert ident["lcptools"] == built
+
+    def test_end_window_threshold_is_not_bounded_by_the_stride_step(self):
+        # default geometry: step 106, so stride refuses 105 and up; under lcp
+        # the threshold is on an uncovered head or tail, which has no such cap
+        enc = EncoderConfig(name="locale", chunking="lcp", end_window_min_tail_bp=200)
+        assert enc.identity()["end_window_min_tail_bp"] == 200
+        assert (
+            EncoderConfig(
+                name="locale", chunking="lcp", end_window_min_tail_bp=0
+            ).end_window_min_tail_bp
+            == 0
+        )
+        with pytest.raises(ValueError, match="end_window_min_tail_bp"):
+            EncoderConfig(name="locale", chunking="lcp", end_window_min_tail_bp=-1)
+
+    def test_min_seq_len_may_exceed_max_seq_len(self):
+        enc = EncoderConfig(
+            name="locale", chunking="lcp", max_seq_len=128, chunk_overlap=64,
+            min_seq_len=150,
+        )  # fmt: skip
+        assert enc.identity()["min_seq_len"] == 150
+        with pytest.raises(ValueError, match="min_seq_len"):
+            EncoderConfig(
+                name="locale", max_seq_len=128, chunk_overlap=64, min_seq_len=150
+            )
+        with pytest.raises(ValueError, match="min_seq_len"):
+            EncoderConfig(name="locale", chunking="lcp", min_seq_len=0)
+
+    @pytest.mark.parametrize("bad", [0, -1])
+    def test_lcp_level_must_be_positive(self, bad):
+        with pytest.raises(ValueError, match="lcp_level"):
+            EncoderConfig(name="locale", chunking="lcp", lcp_level=bad)
+
+    def test_bad_choices_raise(self):
+        with pytest.raises(ValueError, match="chunking"):
+            EncoderConfig(name="locale", chunking="cores")
+        with pytest.raises(ValueError, match="lcp_short_contig"):
+            EncoderConfig(name="locale", chunking="lcp", lcp_short_contig="tile")
+
+    def test_lcp_knobs_are_refused_under_stride(self):
+        # Ignoring them would build a stride index from a config that reads
+        # as an LCP one.
+        with pytest.raises(ValueError, match="chunking: lcp"):
+            EncoderConfig(name="locale", lcp_level=4)
+        with pytest.raises(ValueError, match="chunking: lcp"):
+            EncoderConfig(name="locale", lcp_short_contig="window")
+
+    def test_overlap_must_still_fit_the_window(self):
+        with pytest.raises(ValueError, match="chunk_overlap"):
+            EncoderConfig(
+                name="locale", chunking="lcp", max_seq_len=100, chunk_overlap=100
+            )
+
+    def test_yaml_with_lcp_fields_parses(self, tmp_path):
+        yaml_path = tmp_path / "lcp.yaml"
+        yaml_path.write_text("""
+model:
+  encoder:
+    name: locale
+    chunking: lcp
+    lcp_level: 5
+    lcp_short_contig: window
+    max_seq_len: 128
+    chunk_overlap: 64
+    end_window_min_tail_bp: 30
+    min_seq_len: 150
+  index:
+    engine: exact
+    top_k: 100
+  encoder_label: locale@x-lcp5-window
+  index_label: exact
+  search_label: top100
+dataset_name: d
+dataset_dir: /nowhere
+""")
+        cfg = CLI(
+            ExperimentConfig,
+            as_positional=False,
+            args=[
+                "--config", str(yaml_path),
+                "--results_dir", str(tmp_path / "r"),
+                "--index_dir", str(tmp_path / "i"),
+            ],
+        )  # fmt: skip
+        enc = cfg.model.encoder
+        assert (enc.chunking, enc.lcp_level, enc.lcp_short_contig) == (
+            "lcp",
+            5,
+            "window",
+        )
+        assert cfg.model.index_identity()["chunking"] == "lcp"
+
+
 class TestIndexConfigs:
     def test_build_and_search_fields_partition_the_knobs(self):
         for cls in INDEX_TYPES:
