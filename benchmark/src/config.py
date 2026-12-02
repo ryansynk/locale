@@ -115,14 +115,14 @@ class EncoderConfig:
     # also the end-window threshold of the windows over coreless contigs.
     end_window_min_tail_bp: int | None = None
     # Contigs shorter than this many bp are not embedded at all (None: embed
-    # everything, the original behaviour). Only whole contigs can be this
-    # short -- every strided or end window is max_seq_len long -- so the
-    # filter never touches the chunking of longer contigs. An accession
-    # whose contigs are all shorter keeps a zero-row entry in meta.parquet.
-    # Index-side only: queries are never filtered.
+    # everything, the original behaviour). The cutoff is applied to the
+    # contig before any chunking and never changes how a longer contig is
+    # chunked. It may exceed max_seq_len: contigs between the two, which
+    # would have been cut into windows, are then dropped as well. An
+    # accession whose contigs are all shorter keeps a zero-row entry in
+    # meta.parquet. Index-side only: queries are never filtered.
     #
-    # lcp: the same cutoff, applied before parsing. It may exceed max_seq_len
-    # there, since chunks are not tied to that length.
+    # lcp: the same cutoff, applied before parsing.
     min_seq_len: int | None = None
     # Embed through the checkpoint's projection head (the space the
     # contrastive loss trained, of dimension model_args["dim"]) instead of
@@ -170,18 +170,13 @@ class EncoderConfig:
                 f"max_seq_len {self.max_seq_len} / chunk_overlap "
                 f"{self.chunk_overlap}, got {self.end_window_min_tail_bp}"
             )
-        if self.min_seq_len is not None and not (
-            0 < self.min_seq_len <= self.max_seq_len
-        ):
-            raise ValueError(
-                f"min_seq_len must be in (0, max_seq_len={self.max_seq_len}], "
-                f"got {self.min_seq_len}"
-            )
+        if self.min_seq_len is not None and self.min_seq_len <= 0:
+            raise ValueError(f"min_seq_len must be positive, got {self.min_seq_len}")
 
     def _check_lcp(self) -> None:
-        """Field checks under chunking: lcp. The stride bounds on
-        end_window_min_tail_bp and min_seq_len come from every chunk being
-        max_seq_len long, which does not hold here."""
+        """Field checks under chunking: lcp. The stride bound on
+        end_window_min_tail_bp comes from every chunk being max_seq_len long,
+        which does not hold here."""
         if self.lcp_level < 1:
             raise ValueError(f"lcp_level must be at least 1, got {self.lcp_level}")
         if self.lcp_short_contig not in ("whole", "window"):
