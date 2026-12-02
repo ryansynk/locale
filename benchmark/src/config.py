@@ -378,6 +378,27 @@ class PCAIndex:
 
 
 @dataclass
+class WhitenIndex:
+    """PCA whitening (src/whiten.py): centre, rotate onto the top pca_dim
+    covariance eigenvectors, scale each by eigenvalue ** -alpha, renormalise;
+    stored as dtype, then the exact scan over it. alpha 0 leaves the scale
+    alone, 0.5 is full whitening."""
+
+    BUILD: ClassVar[tuple[str, ...]] = ("alpha", "pca_dim", "center", "dtype")
+    SEARCH: ClassVar[tuple[str, ...]] = ("top_k",)
+    engine: Literal["whiten"] = "whiten"
+    top_k: int = 100
+    alpha: float = 0.5
+    pca_dim: int = 256
+    center: bool = True
+    dtype: Literal["fp32", "fp16", "bf16"] = "fp32"
+
+    def __post_init__(self):
+        if self.alpha < 0:
+            raise ValueError(f"alpha must be at least 0, got {self.alpha}")
+
+
+@dataclass
 class QuantizedExactIndex:
     """Exact top-k scan (ExactEngine) over a 2-byte copy of the encoder fbin
     (src/quantized_exact.py): fp16 or bf16 storage, upcast to fp32 on the
@@ -400,6 +421,7 @@ IndexConfig = Union[
     MergedEpsilonNetIndex,
     RandomSampleIndex,
     PCAIndex,
+    WhitenIndex,
     QuantizedExactIndex,
 ]
 INDEX_TYPES: tuple[type, ...] = (
@@ -412,6 +434,7 @@ INDEX_TYPES: tuple[type, ...] = (
     MergedEpsilonNetIndex,
     RandomSampleIndex,
     PCAIndex,
+    WhitenIndex,
     QuantizedExactIndex,
 )
 
