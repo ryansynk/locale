@@ -71,6 +71,30 @@ def test_growing_center_buffer_matches_preallocated(monkeypatch, init):
     assert all(torch.equal(a, b) for a, b in zip(full, grown))
 
 
+@pytest.mark.parametrize("n_dev", [2, 3, 8])
+@pytest.mark.parametrize("init", [1, 2**20])
+def test_centers_split_over_devices_match_one_device(monkeypatch, n_dev, init):
+    # Centers dealt out among several devices (here the CPU, several times),
+    # with tiled scoring and growing buffers on each, give the net, the
+    # assignments and the similarities one device does.
+    x = _unit(3000)
+    g = lambda: torch.Generator().manual_seed(11)  # noqa: E731
+    one = greedy_net(x, 0.02, batch_size=64, generator=g())
+    monkeypatch.setattr(greedy_net_module, "INIT_CENTERS", init)
+    monkeypatch.setattr(greedy_net_module, "SIM_TILE_ELEMS", 64 * 5)
+    split = greedy_net(x, 0.02, batch_size=64, generator=g(), devices=["cpu"] * n_dev)
+    assert len(one[0]) > 64 * n_dev  # every device has centers beyond batch one's
+    assert torch.equal(one[0], split[0]) and torch.equal(one[1], split[1])
+    assert torch.allclose(one[2], split[2], atol=1e-6)
+
+
+def test_more_devices_than_rows():
+    x = _unit(5)
+    ids, assign, sim = greedy_net(x, 0.3, batch_size=2, devices=["cpu"] * 8)
+    assert torch.equal(assign[ids], torch.arange(len(ids)))
+    assert _worst_cover(x, ids) >= 1 - 0.3 - 1e-6
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_host_x_matches_device_x():
     # x in host memory with the work on the GPU equals x resident on the GPU.

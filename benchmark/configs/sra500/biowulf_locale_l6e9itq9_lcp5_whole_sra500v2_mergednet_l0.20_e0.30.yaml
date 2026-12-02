@@ -1,0 +1,46 @@
+# Merged epsilon-net index (src/merged_epsilonnet.py) over the LCP-chunked
+# l6e9itq9 sra500v2 embeddings of biowulf_locale_l6e9itq9_lcp5_whole_sra500v2.yaml:
+# one greedy net (cosine >= 1 - epsilon) over every accession's own epsilon
+# net at per_accession_epsilon 0.20 (reuses the sibling epsnet-e0.20 index,
+# 111,570,170 of the 113,312,893 vectors), so accessions sharing sequence
+# share centers; search returns each query's top-100 accessions via the
+# center x accession count matrix. One of the merge sweep 0.02 / 0.05 / 0.10 /
+# 0.15 / 0.20 / 0.30 / 0.40, the values of the sra50 sweep
+# (configs/sra50/perlmutter_locale_sra50v2_mergednet_l0.20_e*.yaml); the
+# configs differ only in epsilon and index_label.
+#
+# The encoder block must match the lcp5_whole config exactly. The merge runs
+# on one GPU over all 111.6 M level-1 centers held in host memory (114 GB);
+# see slurm_scripts/biowulf_sra500_lcp_mergednet.sbatch for what that costs.
+# Results: results/sra500/locale@l6e9itq9-proj-lcp5-whole-endwin30-minlen150/mergednet-l0.20-e0.30/top100/
+#   sbatch slurm_scripts/biowulf_sra500_lcp_mergednet.sbatch
+model:
+  encoder:
+    name: locale
+    checkpoint_path: /data/synkrp/locale/checkpoints/l6e9itq9/checkpoint21380.pth.tar
+    pooling: mean
+    chunking: lcp
+    lcp_level: 5
+    lcp_short_contig: whole
+    max_seq_len: 128
+    chunk_overlap: 64
+    end_window_min_tail_bp: 30
+    min_seq_len: 150
+    project: true
+    batch_size: 3500
+    device: cuda
+    both_strands: true
+  index:
+    engine: merged_epsilonnet
+    per_accession_epsilon: 0.2
+    epsilon: 0.30
+    top_k: 100
+  encoder_label: locale@l6e9itq9-proj-lcp5-whole-endwin30-minlen150
+  index_label: mergednet-l0.20-e0.30
+  search_label: top100
+
+dataset_name: sra500v2
+dataset_dir: /data/synkrp/locale-data/constructed/sra500/bundle
+index_dir: /data/synkrp/locale/benchmark/indexes/sra500
+results_dir: /data/synkrp/locale/benchmark/results/sra500
+mutation_rate: 0.0

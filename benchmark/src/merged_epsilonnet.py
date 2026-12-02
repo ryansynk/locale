@@ -93,14 +93,16 @@ class MergedEpsilonNetEngine:
             os.close(fd)
 
         # Level 2: one greedy net over all level-1 centers. x stays in host
-        # memory; the GPU holds only the merged centers and one batch.
-        dev = "cuda:0" if torch.cuda.is_available() else "cpu"
-        gen = torch.Generator(device=dev).manual_seed(0)
+        # memory; the GPUs share the merged centers between them and each
+        # scores every batch against its share.
+        devices = [f"cuda:{i}" for i in range(torch.cuda.device_count())] or ["cpu"]
+        print(f"level 2: greedy net on {len(devices)} device(s)")
+        gen = torch.Generator(device=devices[0]).manual_seed(0)
         ids, assign, sim = greedy_net(
             torch.from_numpy(x),
             self.cfg.epsilon,
             generator=gen,
-            device=dev,
+            devices=devices,
             progress=True,
         )
         ids, assign, sim = ids.cpu().numpy(), assign.cpu(), sim.cpu()
