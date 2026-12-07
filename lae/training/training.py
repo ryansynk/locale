@@ -150,6 +150,14 @@ def train(
         backbone=cfg.backbone,
         edit_distance_scale=cfg.loss == "edit_distance",
     )
+    if cfg.starting_checkpoint_path is not None:
+        state = torch.load(cfg.starting_checkpoint_path, map_location="cpu")
+        missing, unexpected = locale.load_state_dict(state["model"], strict=False)
+        par_print(
+            f"Loaded {cfg.starting_checkpoint_path} (step {state.get('step')}); "
+            f"missing {list(missing)}, unexpected {list(unexpected)}"
+        )
+        del state
     if cfg.moco_filter_queue:
         locale.set_kmer_k(cfg.moco_filter_queue_identity_cutoff)
     locale = locale.to(local_rank)
@@ -292,7 +300,7 @@ def train(
         dist.broadcast_object_list(run_id, src=0)
     run_id = run_id[0]
     bundle = checkpoint_dir / "val_bundle"
-    if global_rank == 0:
+    if global_rank == 0 and not cfg.skip_validation:
         fetch_bundle(cfg.val_benchmark_repo, bundle)
     if is_distributed:
         dist.barrier(group=eval_group)
@@ -323,6 +331,8 @@ def train(
                 cfg,
                 run_id,
             )
+        if cfg.skip_validation:
+            return
         torch.cuda.empty_cache()  # room for the benchmark's worker on this GPU
         if is_distributed:
             dist.barrier(group=eval_group)

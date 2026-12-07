@@ -148,6 +148,8 @@ class TrainConfig:
     # rank), and the MoCo queue is unsupported.
     loss: Literal["infonce", "edit_distance"] = "infonce"
     ed_normalization: Literal["max_len", "sum_len", "none"] = "max_len"
+    # Save checkpoints without running the in-training benchmark.
+    skip_validation: bool = False
     augment_config: AugmentConfig = field(default_factory=AugmentConfig)
 
     def __post_init__(self):
