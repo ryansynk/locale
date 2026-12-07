@@ -97,6 +97,15 @@ class EncoderConfig:
     # stride: window length. lcp: length of the start/end chunks and of the
     # windows over coreless contigs; cores and whole contigs are not cut to it.
     max_seq_len: int = 256
+    # How a query longer than max_seq_len becomes chunks (a shorter one is
+    # always a single chunk). Query-time only: not part of the index identity.
+    #   split: non-overlapping max_seq_len pieces (the last may be short).
+    #   whole: the query as one chunk, whatever its length.
+    #   stride: max_seq_len windows every query_stride bp plus the end-aligned
+    #     window, so every chunk is full length.
+    #   whole+stride: both sets.
+    query_chunking: Literal["split", "whole", "stride", "whole+stride"] = "split"
+    query_stride: int = 32
     # stride: overlap of consecutive windows. lcp: the same, for the windows
     # over coreless contigs (lcp_short_contig: window); otherwise unused.
     chunk_overlap: int = 150
@@ -115,14 +124,14 @@ class EncoderConfig:
     # also the end-window threshold of the windows over coreless contigs.
     end_window_min_tail_bp: int | None = None
     # Contigs shorter than this many bp are not embedded at all (None: embed
-    # everything, the original behaviour). Only whole contigs can be this
-    # short -- every strided or end window is max_seq_len long -- so the
-    # filter never touches the chunking of longer contigs. An accession
-    # whose contigs are all shorter keeps a zero-row entry in meta.parquet.
-    # Index-side only: queries are never filtered.
+    # everything, the original behaviour). The cutoff is applied to the
+    # contig before any chunking and never changes how a longer contig is
+    # chunked. It may exceed max_seq_len: contigs between the two, which
+    # would have been cut into windows, are then dropped as well. An
+    # accession whose contigs are all shorter keeps a zero-row entry in
+    # meta.parquet. Index-side only: queries are never filtered.
     #
-    # lcp: the same cutoff, applied before parsing. It may exceed max_seq_len
-    # there, since chunks are not tied to that length.
+    # lcp: the same cutoff, applied before parsing.
     min_seq_len: int | None = None
     # Embed through the checkpoint's projection head (the space the
     # contrastive loss trained, of dimension model_args["dim"]) instead of
@@ -170,18 +179,13 @@ class EncoderConfig:
                 f"max_seq_len {self.max_seq_len} / chunk_overlap "
                 f"{self.chunk_overlap}, got {self.end_window_min_tail_bp}"
             )
-        if self.min_seq_len is not None and not (
-            0 < self.min_seq_len <= self.max_seq_len
-        ):
-            raise ValueError(
-                f"min_seq_len must be in (0, max_seq_len={self.max_seq_len}], "
-                f"got {self.min_seq_len}"
-            )
+        if self.min_seq_len is not None and self.min_seq_len <= 0:
+            raise ValueError(f"min_seq_len must be positive, got {self.min_seq_len}")
 
     def _check_lcp(self) -> None:
-        """Field checks under chunking: lcp. The stride bounds on
-        end_window_min_tail_bp and min_seq_len come from every chunk being
-        max_seq_len long, which does not hold here."""
+        """Field checks under chunking: lcp. The stride bound on
+        end_window_min_tail_bp comes from every chunk being max_seq_len long,
+        which does not hold here."""
         if self.lcp_level < 1:
             raise ValueError(f"lcp_level must be at least 1, got {self.lcp_level}")
         if self.lcp_short_contig not in ("whole", "window"):
@@ -383,6 +387,27 @@ class PCAIndex:
 
 
 @dataclass
+class WhitenIndex:
+    """PCA whitening (src/whiten.py): centre, rotate onto the top pca_dim
+    covariance eigenvectors, scale each by eigenvalue ** -alpha, renormalise;
+    stored as dtype, then the exact scan over it. alpha 0 leaves the scale
+    alone, 0.5 is full whitening."""
+
+    BUILD: ClassVar[tuple[str, ...]] = ("alpha", "pca_dim", "center", "dtype")
+    SEARCH: ClassVar[tuple[str, ...]] = ("top_k",)
+    engine: Literal["whiten"] = "whiten"
+    top_k: int = 100
+    alpha: float = 0.5
+    pca_dim: int = 256
+    center: bool = True
+    dtype: Literal["fp32", "fp16", "bf16"] = "fp32"
+
+    def __post_init__(self):
+        if self.alpha < 0:
+            raise ValueError(f"alpha must be at least 0, got {self.alpha}")
+
+
+@dataclass
 class QuantizedExactIndex:
     """Exact top-k scan (ExactEngine) over a 2-byte copy of the encoder fbin
     (src/quantized_exact.py): fp16 or bf16 storage, upcast to fp32 on the
@@ -405,6 +430,7 @@ IndexConfig = Union[
     MergedEpsilonNetIndex,
     RandomSampleIndex,
     PCAIndex,
+    WhitenIndex,
     QuantizedExactIndex,
 ]
 INDEX_TYPES: tuple[type, ...] = (
@@ -417,6 +443,7 @@ INDEX_TYPES: tuple[type, ...] = (
     MergedEpsilonNetIndex,
     RandomSampleIndex,
     PCAIndex,
+    WhitenIndex,
     QuantizedExactIndex,
 )
 
@@ -485,6 +512,15 @@ class DenseMethod:
             "engine": self.index.engine,
             **search_fields(self.index),
             "both_strands": self.encoder.both_strands,
+            # Only when not the default, so saved identities stay valid.
+            **(
+                {
+                    "query_chunking": self.encoder.query_chunking,
+                    "query_stride": self.encoder.query_stride,
+                }
+                if self.encoder.query_chunking != "split"
+                else {}
+            ),
         }
 
     def __str__(self):

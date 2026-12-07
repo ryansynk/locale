@@ -1,0 +1,33 @@
+# Best fine-tuned checkpoint (0a2wksrg/2666: hard negatives, crops 64-160 bp, T=0.015;
+# configs/finetune_2026-12/best_hn_crop64-160_temp_0015.yaml) on the 128/64 sra500v2
+# index, queries as 128 bp windows every 32 bp. The current best plain-retrieval result:
+# AUPRC 0/5/10%: 0.966/0.946/0.846, 2026-12-03.
+# Chunking, index and Biowulf notes: see biowulf_locale_l6e9itq9_w128_minlen150_sra500v2.yaml
+# (128 bp windows every 64 bp, 129,980,212 vectors).
+model:
+  encoder:
+    name: locale
+    checkpoint_path: /data/synkrp/locale/checkpoints/0a2wksrg/checkpoint2666.pth.tar
+    pooling: mean
+    max_seq_len: 128
+    chunk_overlap: 64
+    end_window_min_tail_bp: 30
+    min_seq_len: 150
+    project: true
+    batch_size: 3500
+    device: cuda
+    both_strands: true
+    query_chunking: stride
+    query_stride: 32
+  index:
+    engine: exact
+    top_k: 100
+  encoder_label: locale@ft-l64-hn-t015-proj-w128s64-endwin30-minlen150
+  index_label: exact
+  search_label: top100-qstride32
+
+dataset_name: sra500v2
+dataset_dir: /data/synkrp/locale-data/constructed/sra500/bundle
+index_dir: /data/synkrp/locale/benchmark/indexes/sra500
+results_dir: /data/synkrp/locale/benchmark/results/sra500
+mutation_rate: 0.0

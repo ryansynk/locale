@@ -1,0 +1,49 @@
+# LOCALE l6e9itq9/21380 (5-epoch Badread-fixed run, lr 1e-4, projection head,
+# 256-d) on sra500v2 with the original fixed windows, exact top-100 over both
+# strands: the stride baseline for
+# biowulf_locale_l6e9itq9_lcp5_whole_sra500v2.yaml (same checkpoint, same
+# 150 bp contig cutoff, same end-window threshold, LCP chunks instead).
+#
+# Chunking (chunking: stride, the default), per contig of at least 150 bp
+# (shorter ones are not embedded):
+#   - 128 bp windows every 64 bp;
+#   - when more than 30 bp at the contig's 3' end are in no window, one more
+#     window over its last 128 bp.
+# The cutoff is above the window length, so every embedded contig is cut into
+# full 128 bp windows; none is embedded whole. It differs from
+# perlmutter_locale_l6e9itq9_w128_sra500v2.yaml only in the cutoff (100 there).
+#
+# Biowulf specifics (see biowulf_locale_4svch81s_w128_sra500v2.yaml):
+#   - contigs, checkpoint, index and results live under /data/synkrp
+#   - batch_size 3500 per GPU worker, the value of that 128 bp H200 config.
+#   - counted 2026-12-02 with this chunking over the 500 accessions:
+#     129,980,212 windows -> 124 GiB fp32 embeddings.fbin (the LCP index is
+#     113,312,893 chunks).
+# One 8x H200 node, --num_shards 1:
+#   CONFIG=configs/sra500/biowulf_locale_l6e9itq9_w128_minlen150_sra500v2.yaml \
+#       sbatch slurm_scripts/biowulf_sra500.sbatch
+model:
+  encoder:
+    name: locale
+    checkpoint_path: /data/synkrp/locale/checkpoints/l6e9itq9/checkpoint21380.pth.tar
+    pooling: mean
+    max_seq_len: 128
+    chunk_overlap: 64
+    end_window_min_tail_bp: 30
+    min_seq_len: 150
+    project: true
+    batch_size: 3500
+    device: cuda
+    both_strands: true
+  index:
+    engine: exact
+    top_k: 100
+  encoder_label: locale@l6e9itq9-proj-w128s64-endwin30-minlen150
+  index_label: exact
+  search_label: top100
+
+dataset_name: sra500v2
+dataset_dir: /data/synkrp/locale-data/constructed/sra500/bundle
+index_dir: /data/synkrp/locale/benchmark/indexes/sra500
+results_dir: /data/synkrp/locale/benchmark/results/sra500
+mutation_rate: 0.0

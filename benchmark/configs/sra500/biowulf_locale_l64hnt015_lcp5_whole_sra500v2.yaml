@@ -1,0 +1,35 @@
+# LCP level-5 cores (whole short contigs) on sra500v2 with the fine-tuned checkpoint
+# r7_l64_t015 (hard negatives, crops 64-160 bp, T=0.015; fine-tuned from l6e9itq9/21380),
+# searched with the original split queries.
+# Same chunking as biowulf_locale_l6e9itq9_lcp5_whole_sra500v2.yaml (113,312,893 chunks,
+# ~116 GB fp32); see that file for the lcptools build and Biowulf notes.
+# One 8x H200 node:
+#   CONFIG=configs/sra500/biowulf_locale_l64hnt015_lcp5_whole_sra500v2.yaml sbatch slurm_scripts/biowulf_sra500.sbatch
+model:
+  encoder:
+    name: locale
+    checkpoint_path: /data/synkrp/locale/checkpoints/0a2wksrg/checkpoint2666.pth.tar
+    pooling: mean
+    chunking: lcp
+    lcp_level: 5
+    lcp_short_contig: whole
+    max_seq_len: 128
+    chunk_overlap: 64
+    end_window_min_tail_bp: 30
+    min_seq_len: 150
+    project: true
+    batch_size: 3500
+    device: cuda
+    both_strands: true
+  index:
+    engine: exact
+    top_k: 100
+  encoder_label: locale@ft-l64-hn-t015-proj-lcp5-whole-endwin30-minlen150
+  index_label: exact
+  search_label: top100
+
+dataset_name: sra500v2
+dataset_dir: /data/synkrp/locale-data/constructed/sra500/bundle
+index_dir: /data/synkrp/locale/benchmark/indexes/sra500
+results_dir: /data/synkrp/locale/benchmark/results/sra500
+mutation_rate: 0.0

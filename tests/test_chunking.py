@@ -225,6 +225,19 @@ class TestMinSeqLen:
         assert _chunks_for_length(100, W, STEP, None, min_seq_len=100) == 1
         assert _chunks_for_length(99, W, STEP, None, min_seq_len=100) == 0
 
+    def test_cutoff_above_window_length(self):
+        # A cutoff past the window length also drops contigs that would have
+        # been windowed; the count and the spans agree at every length.
+        from src.dense_index import _chunks_for_length, chunk_spans
+
+        for n in range(0, 600):
+            without = _chunks_for_length(n, 128, 64, 30)
+            with_cut = _chunks_for_length(n, 128, 64, 30, min_seq_len=150)
+            assert with_cut == (0 if n < 150 else without), n
+            spans = chunk_spans(_seq(n), 128, 64, 30, min_seq_len=150)
+            assert len(spans) == with_cut, n
+            assert all(e - s == 128 for s, e in spans), n
+
     def test_count_matches_iterator(self, tmp_path):
         from src.dense_index import _count_file_chunks, iter_chunks
 

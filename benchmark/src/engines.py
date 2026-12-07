@@ -25,6 +25,7 @@ from .config import (
     RandomSampleIndex,
     PCAIndex,
     QuantizedExactIndex,
+    WhitenIndex,
 )
 
 
@@ -65,6 +66,10 @@ def make_engine(index_cfg):
         from .pca import PCAEngine
 
         return PCAEngine(index_cfg)
+    if isinstance(index_cfg, WhitenIndex):
+        from .whiten import WhitenEngine
+
+        return WhitenEngine(index_cfg)
     if isinstance(index_cfg, QuantizedExactIndex):
         from .quantized_exact import QuantizedExactEngine
 

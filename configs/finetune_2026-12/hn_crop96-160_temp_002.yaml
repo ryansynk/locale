@@ -1,0 +1,94 @@
+# Fine-tune ablation, 2026-12-02/03 (scratch run name: r7_l96_t02).
+# Hard negatives, crops 96-160 bp, T=0.02.
+# Result (SRA500 AUPRC at 0/5/10%): proxy, stride-32 queries: 0.848 at 10%
+# All runs in this directory warm-start from l6e9itq9/checkpoint21380 and skip the
+# in-training benchmark; they were scored afterwards. control.yaml is the reference:
+# 1,500 steps at batch 1024, T=0.05, no hard negatives, default crops (31-256 bp).
+augment_config:
+  alignment_threshold: 0.6
+  average_deletion_length: 10
+  average_insertion_length: 10
+  containment_prob: 0.9
+  deletion_rate: 0.005
+  disable_mutations: false
+  identity_max: 88.0
+  identity_mean: 80.0
+  identity_stdev: 6.0
+  insertion_rate: 0.005
+  max_alignment_ratio: 1.0
+  max_containment_ratio: 1.0
+  max_len: 256
+  max_read_len: 150
+  max_seq_len: 160
+  min_alignment_len: 149
+  min_coverage: 0.1
+  min_overlap_percent: 0.2
+  min_read_len: 91
+  min_seq_len: 96
+  mutation_type_probs:
+  - 0.4
+  - 0.3
+  - 0.3
+  overlap_prob: 0.1
+  substitution_matrix:
+    A:
+    - 0.0
+    - 0.15
+    - 0.77
+    - 0.08
+    C:
+    - 0.13
+    - 0.0
+    - 0.17
+    - 0.7
+    G:
+    - 0.7
+    - 0.17
+    - 0.0
+    - 0.13
+    T:
+    - 0.08
+    - 0.78
+    - 0.14
+    - 0.0
+  substitution_rate: 0.02
+backbone: dnabert2
+backbone_lr: 3.0e-05
+checkpoint_dir: /data/synkrp/locale/checkpoints/
+checkpoint_interval_samples: 1000000000000
+containment_only: false
+data_type: contig
+dataset_path: /data/synkrp/locale-data/locale_data/train_contigs.parquet
+dim: 256
+grad_clip_norm: null
+hnm_num_negatives: 0
+kl: false
+log_dir: logs
+lr: 0.0003
+moco_filter_queue: true
+moco_filter_queue_identity_cutoff: 0.88
+moco_momentum: 0.99
+moco_queue_size: 0
+moco_softmax_temp: 0.02
+num_epochs: 1
+num_workers: 10
+per_device_batch_size: 768
+pooling: mean
+reference_global_batch_size: 1024
+sanity_test: false
+schedule: cosine
+seed: 0
+skip_validation: true
+smith_waterman_temperature: 0.1
+starting_checkpoint_path: /data/synkrp/locale/checkpoints/l6e9itq9/checkpoint21380.pth.tar
+total_samples: 2048000
+use_hard_negatives: true
+use_projection_head: true
+val_benchmark_config: benchmark/configs/val/sra50_sampled.yaml
+val_benchmark_repo: rsynk/locale-benchmark-sra50-sampled
+val_rates:
+- 0.0
+- 0.05
+- 0.1
+warmup_fraction: 0.05
+warmup_samples: null

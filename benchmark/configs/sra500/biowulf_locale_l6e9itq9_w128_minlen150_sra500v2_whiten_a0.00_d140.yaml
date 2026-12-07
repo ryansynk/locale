@@ -1,0 +1,54 @@
+# PCA whitening (src/whiten.py), alpha 0.00, over the l6e9itq9 128 bp / stride-64
+# sra500v2 index of biowulf_locale_l6e9itq9_w128_minlen150_sra500v2.yaml, then
+# the exact top-100 scan in the whitened space. Nothing is re-embedded: the
+# encoder index must already be built; this adds
+#   indexes/sra500/locale@l6e9itq9-proj-w128s64-endwin30-minlen150/whiten-a0.00-d140
+# (129,980,212 x 140 fp32, 68 GiB).
+#
+# Every vector is centred on the mean of a 100k-row per-accession-balanced
+# sample, rotated onto that sample's covariance eigenvectors (the top 140 kept),
+# scaled by eigenvalue ** -alpha on each and renormalised; queries go through
+# the same map. alpha 0 is the centred cosine, 0.5 full whitening. Its
+# siblings differ in alpha (0.00, 0.25, 0.50) and dimension (256, 140).
+#
+# Why 140: on a 99,321-row sample of this index (2026-12-02) the covariance
+# spectrum is nearly flat over its first ~139 directions (the 128th eigenvalue
+# is 0.15 of the largest) and then drops about 500x (the 150th is 2.9e-4):
+# the 256-d head uses about 140 dimensions. At d256 the remaining ~117
+# near-empty directions are scaled up by alpha along with the rest (their
+# eigenvalues floored at 1e-4 of the largest); d140 leaves them out.
+#
+# One 8x H200 node, every alpha and dimension:
+#   sbatch slurm_scripts/biowulf_sra500_whiten.sbatch
+# or this one alone:
+#   CONFIG=configs/sra500/biowulf_locale_l6e9itq9_w128_minlen150_sra500v2_whiten_a0.00_d140.yaml \
+#       sbatch slurm_scripts/biowulf_sra500.sbatch
+model:
+  encoder:
+    name: locale
+    checkpoint_path: /data/synkrp/locale/checkpoints/l6e9itq9/checkpoint21380.pth.tar
+    pooling: mean
+    max_seq_len: 128
+    chunk_overlap: 64
+    end_window_min_tail_bp: 30
+    min_seq_len: 150
+    project: true
+    batch_size: 3500
+    device: cuda
+    both_strands: true
+  index:
+    engine: whiten
+    alpha: 0.00
+    pca_dim: 140
+    center: true
+    dtype: fp32
+    top_k: 100
+  encoder_label: locale@l6e9itq9-proj-w128s64-endwin30-minlen150
+  index_label: whiten-a0.00-d140
+  search_label: top100
+
+dataset_name: sra500v2
+dataset_dir: /data/synkrp/locale-data/constructed/sra500/bundle
+index_dir: /data/synkrp/locale/benchmark/indexes/sra500
+results_dir: /data/synkrp/locale/benchmark/results/sra500
+mutation_rate: 0.0

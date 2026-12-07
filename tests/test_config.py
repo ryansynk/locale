@@ -73,15 +73,16 @@ class TestEncoderConfig:
         enc = EncoderConfig(name="locale", min_seq_len=100)
         assert enc.identity()["min_seq_len"] == 100
 
-    @pytest.mark.parametrize("bad", [0, -1, 257])
-    def test_min_seq_len_must_be_in_range(self, bad):
-        # (0, max_seq_len]: longer contigs are always cut into full windows,
-        # so a cutoff past max_seq_len could never apply to them
+    @pytest.mark.parametrize("bad", [0, -1])
+    def test_min_seq_len_must_be_positive(self, bad):
         with pytest.raises(ValueError, match="min_seq_len"):
             EncoderConfig(name="locale", min_seq_len=bad)
 
-    def test_min_seq_len_may_equal_max_seq_len(self):
-        assert EncoderConfig(name="locale", min_seq_len=256).min_seq_len == 256
+    @pytest.mark.parametrize("cutoff", [256, 300])
+    def test_min_seq_len_may_reach_or_exceed_max_seq_len(self, cutoff):
+        # the cutoff is applied to the contig before it is cut into windows
+        enc = EncoderConfig(name="locale", min_seq_len=cutoff)
+        assert enc.identity()["min_seq_len"] == cutoff
 
     def test_identity_excludes_runtime_fields(self):
         a = EncoderConfig(
@@ -166,10 +167,6 @@ class TestLcpChunking:
             min_seq_len=150,
         )  # fmt: skip
         assert enc.identity()["min_seq_len"] == 150
-        with pytest.raises(ValueError, match="min_seq_len"):
-            EncoderConfig(
-                name="locale", max_seq_len=128, chunk_overlap=64, min_seq_len=150
-            )
         with pytest.raises(ValueError, match="min_seq_len"):
             EncoderConfig(name="locale", chunking="lcp", min_seq_len=0)
 

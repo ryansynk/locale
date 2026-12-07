@@ -12,7 +12,10 @@ The build shards rows over nodes like rabitq's (see PCAEngine.build): rank
 0 fits the projector, every rank writes its row range of one preallocated
 file using all of its GPUs, and every rank returns once build.json says the
 index is complete. One node of N reads 1/N of the encoder fbin, which is
-what makes sra4571 (6.3 TB) a short job."""
+what makes sra4571 (6.3 TB) a short job.
+
+src/whiten.py subclasses the engine: it changes what is fitted from the
+sample and how a block of vectors is transformed, and nothing else."""
 
 import json
 import os
@@ -99,16 +102,18 @@ class PCAEngine:
         proj_p = index_dir / PCA_PROJECTOR
 
         if shard == 0 and not proj_p.exists():
-            projector = self._fit_projector(fbin_dir, src_path, devices[0])
+            sample = self._read_sample(fbin_dir, src_path, devices[0])
+            projector = self._fit(sample)
+            del sample
             create_fbin_file(out_path, n_src, k, self.dtype)
-            _atomic_torch_save(projector.cpu(), proj_p)  # last: releases others
+            _atomic_torch_save(projector, proj_p)  # last: releases others
         elif not proj_p.exists():
             print(f"[rank {shard}] Waiting for the PCA projector from rank 0...")
         _wait_for([proj_p], self.WAIT_TIMEOUT, self.POLL)
         self.projector = torch.load(proj_p)
-        if tuple(self.projector.shape) != (d, k):
+        if self._projector_shape() != (d, k):
             raise ValueError(
-                f"{proj_p} is {tuple(self.projector.shape)}, expected {(d, k)}"
+                f"{proj_p} is {self._projector_shape()}, expected {(d, k)}"
             )
 
         bounds = shard_bounds(n_src, num_shards)
@@ -124,13 +129,13 @@ class PCAEngine:
                 )
             print(f"[rank {shard}] rows [{start:,}, {end:,}) already written")
         else:
-            projector, dtype = self.projector, self.cfg.dtype
+            dtype = self.cfg.dtype
 
             def make_transform(dev: str):
-                p = projector.to(dev)
+                apply = self._make_apply(dev)
                 if dtype == "fp32":
-                    return lambda x: x @ p
-                return lambda x: round_to(x @ p, dtype)
+                    return apply
+                return lambda x: round_to(apply(x), dtype)
 
             transform_rows_parallel(
                 src_path,
@@ -141,7 +146,7 @@ class PCAEngine:
                 devices,
                 start,
                 end,
-                desc=f"[rank {shard}/{num_shards}] Projecting {d} -> {k} ({dtype})",
+                desc=f"[rank {shard}/{num_shards}] {self.cfg.engine} {d} -> {k} ({dtype})",
             )
             _atomic_write_json(marker, {"rank": shard, "start": start, "end": end})
 
@@ -171,15 +176,15 @@ class PCAEngine:
                 "num_shards": num_shards,
             },
         )
-        print(f"PCA index built: {n_src:,} x {k} {self.cfg.dtype} -> {out_path}")
+        print(
+            f"{self.cfg.engine} index built: {n_src:,} x {k} {self.cfg.dtype} "
+            f"-> {out_path}"
+        )
 
-    def _fit_projector(
-        self, fbin_dir: Path, src_path: Path, device: str
-    ) -> torch.Tensor:
-        """The (d, pca_dim) projector: top eigenvectors of the second moment
-        of a per-accession-balanced sample of the encoder fbin."""
+    def _read_sample(self, fbin_dir: Path, src_path: Path, device: str) -> torch.Tensor:
+        """A per-accession-balanced sample of the encoder fbin, on ``device``:
+        what the projector is fitted on."""
         n_src, d = _load_fbin_mmap(src_path).shape
-        k = self.cfg.pca_dim
         # Training sample: up to N_total / n_accessions rows of every
         # accession, so the few big accessions do not dominate the basis.
         meta = pl.read_parquet(fbin_dir / "meta.parquet")
@@ -215,7 +220,13 @@ class PCAEngine:
             os.close(fd)
         sample = torch.from_numpy(host).to(device)
         print(f"Read {len(train_ids):,} sampled rows in {time.time() - t0:.0f}s")
+        return sample
 
+    def _fit(self, sample: torch.Tensor) -> torch.Tensor:
+        """The (d, pca_dim) projector, on the CPU: top eigenvectors of the
+        sample's second moment. What build saves as projector.pt."""
+        d = sample.shape[1]
+        k = self.cfg.pca_dim
         # Uncentered PCA: the top-k eigenvectors of the second moment X^T X
         # minimise E||x - P x||^2, which is what inner-product search needs
         # (centering would only shift every score of a query by a constant).
@@ -223,13 +234,23 @@ class PCAEngine:
         t0 = time.time()
         gram = sample.double().T @ sample.double()
         evals, evecs = torch.linalg.eigh(gram)  # ascending
-        projector = evecs[:, -k:].flip(1).float().contiguous()  # (d, k)
+        projector = evecs[:, -k:].flip(1).float().contiguous().cpu()  # (d, k)
         kept = (evals[-k:].sum() / evals.sum()).item()
         print(
-            f"PCA {d} -> {k} from {len(train_ids):,} sampled rows: "
+            f"PCA {d} -> {k} from {len(sample):,} sampled rows: "
             f"{kept:.4f} of the second moment kept ({time.time() - t0:.1f}s)"
         )
         return projector
+
+    def _projector_shape(self) -> tuple[int, int]:
+        """(encoder dim, stored dim) of the loaded projector."""
+        return tuple(self.projector.shape)
+
+    def _make_apply(self, device: str):
+        """The map from a block of encoder vectors on ``device`` (fp32) to
+        the stored space, for index rows and queries alike."""
+        p = self.projector.to(device)
+        return lambda x: x @ p
 
     def load(
         self, fbin_dir: Path, index_dir: Path, devices: list[str], encoder_cfg=None
@@ -240,10 +261,10 @@ class PCAEngine:
         self.devices = list(devices)
         n_src = _load_fbin_mmap(fbin_dir / "embeddings.fbin").shape[0]
         n_pca, k = self.exact.all_embeddings.shape
-        if n_pca != n_src or k != self.projector.shape[1]:
+        if n_pca != n_src or k != self._projector_shape()[1]:
             raise ValueError(
                 f"{index_dir}: projected fbin is {n_pca:,} x {k}, expected "
-                f"{n_src:,} x {self.projector.shape[1]}"
+                f"{n_src:,} x {self._projector_shape()[1]}"
             )
 
     @torch.no_grad()
@@ -264,7 +285,7 @@ class PCAEngine:
         assert self.exact is not None
         assert self.projector is not None
         q = torch.as_tensor(np.ascontiguousarray(query_vecs, dtype=np.float32))
-        lowdim_query_vecs = (q @ self.projector).numpy()  # (n_queries, pca_dim)
+        lowdim_query_vecs = self._make_apply("cpu")(q).numpy()  # (n_queries, pca_dim)
         return self.exact.topk_hits(lowdim_query_vecs, top_k, vec_range, block_rows)
 
     def size_gb(self, fbin_dir: Path, index_dir: Path) -> float:

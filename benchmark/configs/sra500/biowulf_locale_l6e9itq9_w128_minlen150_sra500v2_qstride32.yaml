@@ -1,0 +1,32 @@
+# Base checkpoint l6e9itq9/21380 on the 128/64 sra500v2 index, queries as 128 bp windows
+# every 32 bp. Same index as the split-query config; only the search differs.
+# AUPRC 0/5/10%: 0.966/0.943/0.814 (split queries: 0.963/0.927/0.752), 2026-12-02.
+# Chunking, index and Biowulf notes: see biowulf_locale_l6e9itq9_w128_minlen150_sra500v2.yaml
+# (128 bp windows every 64 bp, 129,980,212 vectors).
+model:
+  encoder:
+    name: locale
+    checkpoint_path: /data/synkrp/locale/checkpoints/l6e9itq9/checkpoint21380.pth.tar
+    pooling: mean
+    max_seq_len: 128
+    chunk_overlap: 64
+    end_window_min_tail_bp: 30
+    min_seq_len: 150
+    project: true
+    batch_size: 3500
+    device: cuda
+    both_strands: true
+    query_chunking: stride
+    query_stride: 32
+  index:
+    engine: exact
+    top_k: 100
+  encoder_label: locale@l6e9itq9-proj-w128s64-endwin30-minlen150
+  index_label: exact
+  search_label: top100-qstride32
+
+dataset_name: sra500v2
+dataset_dir: /data/synkrp/locale-data/constructed/sra500/bundle
+index_dir: /data/synkrp/locale/benchmark/indexes/sra500
+results_dir: /data/synkrp/locale/benchmark/results/sra500
+mutation_rate: 0.0
