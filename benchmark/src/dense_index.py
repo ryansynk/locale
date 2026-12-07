@@ -966,7 +966,12 @@ class DenseIndex(BaseIndex):
                 variants.append(reverse_complement(query))
             num_chunks = 0
             for strand, seq in enumerate(variants):
-                chunked = [seq[i : i + max_len] for i in range(0, len(seq), max_len)]
+                chunked = query_chunks_for(
+                    seq,
+                    max_len,
+                    getattr(self.encoder_cfg, "query_chunking", "split"),
+                    getattr(self.encoder_cfg, "query_stride", 32),
+                )
                 query_chunks.extend(chunked)
                 strands.extend([strand] * len(chunked))
                 num_chunks += len(chunked)
@@ -1013,6 +1018,26 @@ class DenseIndex(BaseIndex):
 
         with ThreadPoolExecutor(max_workers=n_gpu) as pool:
             return torch.cat(list(pool.map(_run, range(n_gpu))))
+
+
+def _windows(seq: str, length: int, stride: int) -> list[str]:
+    """Full-length windows every ``stride`` bp plus the end-aligned one."""
+    if len(seq) <= length:
+        return [seq]
+    starts = list(range(0, len(seq) - length + 1, stride))
+    if starts[-1] != len(seq) - length:
+        starts.append(len(seq) - length)
+    return [seq[i : i + length] for i in starts]
+
+
+def query_chunks_for(seq: str, max_len: int, mode: str, stride: int) -> list[str]:
+    """Chunks one query is embedded as (see EncoderConfig.query_chunking)."""
+    if mode == "split":
+        return [seq[i : i + max_len] for i in range(0, len(seq), max_len)]
+    chunks = [seq] if mode in ("whole", "whole+stride") else []
+    if mode in ("stride", "whole+stride"):
+        chunks.extend(_windows(seq, max_len, stride))
+    return list(dict.fromkeys(chunks))
 
 
 def chunk_sequence(

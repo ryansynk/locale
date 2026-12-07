@@ -97,6 +97,15 @@ class EncoderConfig:
     # stride: window length. lcp: length of the start/end chunks and of the
     # windows over coreless contigs; cores and whole contigs are not cut to it.
     max_seq_len: int = 256
+    # How a query longer than max_seq_len becomes chunks (a shorter one is
+    # always a single chunk). Query-time only: not part of the index identity.
+    #   split: non-overlapping max_seq_len pieces (the last may be short).
+    #   whole: the query as one chunk, whatever its length.
+    #   stride: max_seq_len windows every query_stride bp plus the end-aligned
+    #     window, so every chunk is full length.
+    #   whole+stride: both sets.
+    query_chunking: Literal["split", "whole", "stride", "whole+stride"] = "split"
+    query_stride: int = 32
     # stride: overlap of consecutive windows. lcp: the same, for the windows
     # over coreless contigs (lcp_short_contig: window); otherwise unused.
     chunk_overlap: int = 150
@@ -503,6 +512,15 @@ class DenseMethod:
             "engine": self.index.engine,
             **search_fields(self.index),
             "both_strands": self.encoder.both_strands,
+            # Only when not the default, so saved identities stay valid.
+            **(
+                {
+                    "query_chunking": self.encoder.query_chunking,
+                    "query_stride": self.encoder.query_stride,
+                }
+                if self.encoder.query_chunking != "split"
+                else {}
+            ),
         }
 
     def __str__(self):
