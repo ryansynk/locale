@@ -90,6 +90,16 @@ def collate_w_hard_negatives(batch, tokenizer):
     return query_tokens, queries, key_tokens, keys, negative_tokens, negatives
 
 
+def isotropy_penalty(x: torch.Tensor) -> torch.Tensor:
+    """d * ||cov(x) - I/d||_F^2 for unit-norm rows x (b, d): 0 when the batch
+    is isotropic, growing as its variance concentrates in few directions."""
+    d = x.shape[1]
+    xc = x.float() - x.float().mean(0, keepdim=True)
+    cov = xc.T @ xc / max(x.shape[0] - 1, 1)
+    eye = torch.eye(d, device=x.device, dtype=cov.dtype) / d
+    return d * (cov - eye).pow(2).sum()
+
+
 def collate_with_edit_distance(batch, tokenizer, with_negatives: bool, normalization):
     """The matching collate above, plus the exact normalized edit distance of
     every (query, key) pair, shape (b, b), and of every (query, hard negative)
@@ -414,7 +424,17 @@ def train(
                         neg_tokens=neg_tokens,
                         neg_seqs=neg_seqs,
                     )
+                    if cfg.pos_margin > 0:
+                        # cos - margin for the positive, in logit units.
+                        rows = torch.arange(logits.shape[0], device=logits.device)
+                        logits = logits.clone()
+                        logits[rows, labels] -= cfg.pos_margin / cfg.moco_softmax_temp
                     loss = F.cross_entropy(logits, labels)
+                    if cfg.iso_weight > 0:
+                        module = ddp_locale.module if is_distributed else ddp_locale
+                        iso = isotropy_penalty(module.last_q)
+                        loss_metrics["train/iso_penalty"] = iso.item()
+                        loss = loss + cfg.iso_weight * iso
                 loss.backward()
                 # Clip the global grad norm. The in-batch InfoNCE loss has a
                 # zero-gradient fixed point where every embedding is identical

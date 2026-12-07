@@ -446,6 +446,8 @@ class LOCALE(nn.Module):
             self.bert_q, self.projector_q, query.to(self.device), pooling=self.pooling
         )
         q = nn.functional.normalize(q, dim=1)
+        # Kept for the isotropy penalty the training loop adds.
+        self.last_q = q
 
         n = None
         if neg_tokens is not None and neg_seqs is not None:

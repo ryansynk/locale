@@ -148,6 +148,15 @@ class TrainConfig:
     # rank), and the MoCo queue is unsupported.
     loss: Literal["infonce", "edit_distance"] = "infonce"
     ed_normalization: Literal["max_len", "sum_len", "none"] = "max_len"
+    # Additive margin on the positive (infonce only): the positive's cosine
+    # enters the softmax as cos - margin, so the loss keeps pulling a positive
+    # up until it clears the in-batch negatives by the margin. 0 is the plain
+    # loss.
+    pos_margin: float = 0.0
+    # Weight of an isotropy penalty on the batch's unit-norm query embeddings:
+    # d * ||cov - I/d||_F^2 (0 for an isotropic cloud), against the collapse
+    # of the head onto a subspace. 0 disables it.
+    iso_weight: float = 0.0
     # Save checkpoints without running the in-training benchmark.
     skip_validation: bool = False
     augment_config: AugmentConfig = field(default_factory=AugmentConfig)
