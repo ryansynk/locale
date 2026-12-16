@@ -94,6 +94,36 @@ from what a label was built or searched under is refused. Non-dense methods
 with `build/load/topk_hits/size_gb` (see `src/engines.py`), one dataclass with
 `BUILD`/`SEARCH` in `src/config.py`, one line in `make_engine`.
 
+### Deduplicated index (dense methods only)
+
+Accessions share sequence, so many index chunks are the same string.
+`model.encoder.dedup: true` embeds each distinct chunk once. It is part of the
+encoder identity, so a deduplicated index needs its own `encoder_label`.
+
+- **Ownership.** A chunk (the exact string, forward strand) belongs to the
+  first accession that contains it, in the index's accession order; later
+  copies, in that accession or any other, are not embedded.
+- **Files.** `embeddings.fbin` and `meta.parquet` keep their formats; an
+  accession's rows are the vectors it owns (possibly none). `shared.parquet`
+  beside them has one `(vector_id, srr_id)` row for every other accession
+  that contains a vector. `dedup.npz` (the mask of kept chunks) is only read
+  by the build.
+- **Scoring.** The top-k vectors are retrieved as usual; each hit then scores
+  its owner and every accession `shared.parquet` lists for it, and an
+  accession keeps its best score. The persisted hits are unchanged (k
+  vectors, each under its owner).
+- **Stage.** `--stage dedup` (CPU, one process) hashes every chunk, writes
+  `dedup.npz` and `shared.parquet` and prints how many chunks are distinct.
+  It must run with the `--num_shards` the embed will use, because ownership
+  follows the merged index's order. It is optional: a build that finds no
+  `dedup.npz` runs the same pass before embedding.
+
+Not supported: the `exhaustive` and `merged_epsilonnet` indexes (refused).
+`epsilonnet` and `randomsample` run, but drop vectors without regard to who
+shares them. `rerank_hits.py`, `hit_contigs.py` and `merge_index_results.py`
+see only a hit's owner. Reverse-complement copies are not merged. Example:
+`configs/sra500/biowulf_locale_l6e9itq9_lcp5_whole_sra500v2_dedup.yaml`.
+
 ### Scoring protocol (dense methods: LOCALE, ESA/dna2vec, LLM-ED, ...)
 
 All dense methods share `DenseIndex`, so these settings apply to every

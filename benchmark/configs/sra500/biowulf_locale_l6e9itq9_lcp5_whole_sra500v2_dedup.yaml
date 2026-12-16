@@ -1,0 +1,49 @@
+# biowulf_locale_l6e9itq9_lcp5_whole_sra500v2.yaml with dedup: the same
+# checkpoint, LCP chunking and exact top-100 search, but every distinct chunk
+# is embedded once (model.encoder.dedup, src/dense_index.py dedup_chunks).
+#
+# A chunk is one exact string (forward strand). It belongs to the first
+# accession that contains it; the other accessions that contain it are listed
+# in shared.parquet (vector_id, srr_id) next to meta.parquet, and a hit on the
+# vector scores all of them (src/topk_regroup.py). See that config for the
+# chunking itself and the Biowulf specifics.
+#
+# The dedup pass hashes every chunk (one parse of every contig, in place of
+# the build's pre-count) and can run ahead of the embed on CPUs. It prints how
+# many chunks are distinct and how many (vector, accession) pairs are shared:
+#   uv run python scripts/run_benchmark.py --stage dedup --num_shards 1 \
+#       --config configs/sra500/biowulf_locale_l6e9itq9_lcp5_whole_sra500v2_dedup.yaml
+# It must use the num_shards the embed will use. Without it the embed runs
+# the same pass itself before it starts on the GPUs.
+# One 8x H200 node, --num_shards 1:
+#   CONFIG=configs/sra500/biowulf_locale_l6e9itq9_lcp5_whole_sra500v2_dedup.yaml \
+#       sbatch slurm_scripts/biowulf_sra500.sbatch
+model:
+  encoder:
+    name: locale
+    checkpoint_path: /data/synkrp/locale/checkpoints/l6e9itq9/checkpoint21380.pth.tar
+    pooling: mean
+    chunking: lcp
+    lcp_level: 5
+    lcp_short_contig: whole
+    max_seq_len: 128
+    chunk_overlap: 64
+    end_window_min_tail_bp: 30
+    min_seq_len: 150
+    dedup: true
+    project: true
+    batch_size: 3500
+    device: cuda
+    both_strands: true
+  index:
+    engine: exact
+    top_k: 100
+  encoder_label: locale@l6e9itq9-proj-lcp5-whole-endwin30-minlen150-dedup
+  index_label: exact
+  search_label: top100
+
+dataset_name: sra500v2
+dataset_dir: /data/synkrp/locale-data/constructed/sra500/bundle
+index_dir: /data/synkrp/locale/benchmark/indexes/sra500
+results_dir: /data/synkrp/locale/benchmark/results/sra500
+mutation_rate: 0.0

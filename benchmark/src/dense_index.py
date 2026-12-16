@@ -12,6 +12,7 @@ slot_scores.
 
 import copy
 import faulthandler
+import hashlib
 import multiprocessing as mp
 import os
 import sys
@@ -370,6 +371,182 @@ def iter_chunks(
                 yield srr_id, seq[start:end]
 
 
+# --------------------------------------------------------------------------- #
+# dedup: embed each distinct chunk once (encoder.dedup)
+# --------------------------------------------------------------------------- #
+
+DEDUP_FILE = "dedup.npz"
+SHARED_FILE = "shared.parquet"
+
+
+def _hash_file_chunks(
+    fasta_path: str,
+    chunk_size: int,
+    chunk_overlap: int,
+    end_window_min_tail_bp: int | None,
+    min_seq_len: int | None,
+    chunking: str,
+    lcp_level: int,
+    lcp_short_contig: str,
+) -> np.ndarray:
+    """A 64-bit hash of every chunk of one FASTA, in iter_chunks order."""
+    chunks = iter_chunks(
+        [Path(fasta_path)],
+        chunk_size,
+        chunk_overlap,
+        end_window_min_tail_bp,
+        min_seq_len,
+        chunking,
+        lcp_level,
+        lcp_short_contig,
+    )
+    digests = b"".join(
+        hashlib.blake2b(chunk.encode(), digest_size=8).digest() for _, chunk in chunks
+    )
+    return np.frombuffer(digests, dtype="<u8")
+
+
+def dedup_chunks(
+    accessions: list[Path],
+    chunk_size: int,
+    chunk_overlap: int,
+    end_window_min_tail_bp: int | None = None,
+    min_seq_len: int | None = None,
+    chunking: str = "stride",
+    lcp_level: int = 5,
+    lcp_short_contig: str = "whole",
+) -> tuple[np.ndarray, np.ndarray, pl.DataFrame]:
+    """Which chunks of ``accessions`` to embed, and who else holds them. The
+    chunking arguments are iter_chunks'.
+
+    A chunk is the exact string iter_chunks yields. Its first occurrence, in
+    iter_chunks order over ``accessions``, is kept and belongs to that
+    accession; every later one is dropped. Returns
+
+        keep    bool, one per chunk in iter_chunks order: embed it or not.
+                The kept chunks, in order, are the rows of the fbin.
+        counts  int64, one per accession: how many chunks it has before
+                dedup, so a build of some of the accessions can find its
+                part of keep.
+        shared  (vector_id, srr_id): fbin row and an accession, other than
+                the row's owner, that also contains the chunk. One row per
+                pair, by vector_id then accession order.
+
+    Chunks are compared by a 64-bit hash, so two different chunks are merged
+    with probability about n^2 / 2^65 over n chunks (3e-4 at 1e8).
+    """
+    if chunking == "lcp":
+        from . import lcp
+
+        # Fail here, once, rather than in every worker.
+        if not lcp.available():
+            raise lcp.LcpUnavailable(lcp._hint())
+    # Fork, not spawn: see count_total_chunks.
+    num_workers = max(1, min(len(accessions), len(os.sched_getaffinity(0))))
+    ctx = mp.get_context("fork")
+    with ProcessPoolExecutor(max_workers=num_workers, mp_context=ctx) as executor:
+        futures = [
+            executor.submit(
+                _hash_file_chunks,
+                str(acc),
+                chunk_size,
+                chunk_overlap,
+                end_window_min_tail_bp,
+                min_seq_len,
+                chunking,
+                lcp_level,
+                lcp_short_contig,
+            )
+            for acc in accessions
+        ]
+        # Collected in accession order, not completion order.
+        per_file = [
+            f.result()
+            for f in tqdm(futures, total=len(futures), desc="Hashing chunks")
+        ]
+    counts = np.array([len(h) for h in per_file], dtype=np.int64)
+    hashes = np.concatenate(per_file) if per_file else np.empty(0, dtype="<u8")
+    del per_file
+    acc = np.repeat(np.arange(len(accessions)), counts)
+
+    _, first, inverse = np.unique(hashes, return_index=True, return_inverse=True)
+    keep = np.zeros(len(hashes), dtype=bool)
+    keep[first] = True
+    src = first[inverse]  # each chunk's first occurrence
+    row = np.cumsum(keep) - 1  # fbin row of a kept chunk
+    extra = acc != acc[src]  # held by an accession that does not own it
+    n_acc = max(len(accessions), 1)
+    pairs = np.unique(row[src[extra]] * n_acc + acc[extra])
+    names = np.array([a.parent.stem for a in accessions], dtype=object)
+    shared = pl.DataFrame(
+        {
+            "vector_id": pl.Series(pairs // n_acc, dtype=pl.Int64),
+            "srr_id": pl.Series(names[pairs % n_acc].tolist(), dtype=pl.String),
+        }
+    )
+    return keep, counts, shared
+
+
+def dedup_order(accessions: list[Path], num_shards: int) -> list[Path]:
+    """The accession order of the finished index, which is the order dedup
+    runs over: shard r embeds accessions[r::num_shards] and merge_shards joins
+    the shards by rank. With one shard this is ``accessions``."""
+    return [a for r in range(num_shards) for a in accessions[r::num_shards]]
+
+
+def shard_keep(
+    keep: np.ndarray, counts: np.ndarray, shard: int, num_shards: int
+) -> np.ndarray:
+    """Shard ``shard``'s part of ``keep``, for a keep and counts computed over
+    dedup_order: the mask of the chunks of accessions[shard::num_shards]."""
+    sizes = [len(range(r, len(counts), num_shards)) for r in range(num_shards)]
+    first = sum(sizes[:shard])
+    bounds = np.concatenate([[0], np.cumsum(counts)])
+    return keep[bounds[first] : bounds[first + sizes[shard]]]
+
+
+def save_dedup(
+    index_path: Path,
+    accessions: list[Path],
+    keep: np.ndarray,
+    counts: np.ndarray,
+    shared: pl.DataFrame,
+) -> None:
+    """Write dedup_chunks' result for ``accessions`` under index_path:
+    shared.parquet, which search reads, and dedup.npz (keep, counts and the
+    accession order they are for), which only the build reads."""
+    index_path.mkdir(parents=True, exist_ok=True)
+    shared.write_parquet(index_path / SHARED_FILE)
+    # Renamed into place last, so a dedup.npz always has its shared.parquet.
+    tmp = index_path / f".dedup.{os.getpid()}.npz"
+    srr_ids = np.array([a.parent.stem for a in accessions], dtype=np.str_)
+    np.savez(tmp, keep=keep, counts=counts, srr_ids=srr_ids)
+    os.replace(tmp, index_path / DEDUP_FILE)
+
+
+def load_dedup(
+    index_path: Path, accessions: list[Path]
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """(keep, counts) from index_path/dedup.npz, or None if there is none.
+
+    The mask is only right for the accession order it was computed over, so a
+    file written for any other order (a different num_shards or
+    max_accessions) is refused.
+    """
+    path = index_path / DEDUP_FILE
+    if not path.exists():
+        return None
+    with np.load(path) as f:
+        keep, counts, srr_ids = f["keep"], f["counts"], f["srr_ids"]
+    if srr_ids.tolist() != [a.parent.stem for a in accessions]:
+        raise ValueError(
+            f"{path} was written for a different accession list or order "
+            "(num_shards or max_accessions changed?). Delete it and "
+            f"{index_path / SHARED_FILE}, then run stage dedup again."
+        )
+    return keep, counts
+
+
 def complete_meta_rows(rows: list[dict], srr_ids: list[str]) -> list[dict]:
     """meta.parquet rows for every accession in ``srr_ids`` order.
 
@@ -462,6 +639,9 @@ def _process_sequence_batch(batch):
 
 
 class DenseIndex(BaseIndex):
+    # shared.parquet of a deduplicated index (encoder.dedup), else None.
+    shared: pl.DataFrame | None = None
+
     def __init__(self, cfg: ExperimentConfig):
         assert isinstance(cfg.model, DenseMethod)
         self.no_search: bool = cfg.no_search
@@ -512,6 +692,8 @@ class DenseIndex(BaseIndex):
         counts = meta["num_rows"].to_list()
         self.acc_offsets = starts + [starts[-1] + counts[-1]] if starts else [0]
         self.n_vectors: int = int(self.acc_offsets[-1])
+        if (index_path / SHARED_FILE).exists():
+            self.shared = pl.read_parquet(index_path / SHARED_FILE)
         self.engine.load(
             index_path,
             index_path / self.method.index_label,
@@ -521,31 +703,55 @@ class DenseIndex(BaseIndex):
 
     def _iter_chunks(self, accessions: list[Path]):
         """Yield (srr_id, sequence_chunk) for every chunk across all accessions."""
-        yield from iter_chunks(accessions, *self._chunk_args())
-
-    def _chunk_args(self) -> tuple:
-        """The chunking arguments iter_chunks and count_total_chunks share."""
-        return (
-            self.encoder_cfg.max_seq_len,
-            self.chunk_overlap,
-            self.end_window_min_tail_bp,
-            self.min_seq_len,
-            self.encoder_cfg.chunking,
-            self.encoder_cfg.lcp_level,
-            self.encoder_cfg.lcp_short_contig,
+        yield from iter_chunks(
+            accessions,
+            chunk_size=self.encoder_cfg.max_seq_len,
+            chunk_overlap=self.chunk_overlap,
+            end_window_min_tail_bp=self.end_window_min_tail_bp,
+            min_seq_len=self.min_seq_len,
+            chunking=self.encoder_cfg.chunking,
+            lcp_level=self.encoder_cfg.lcp_level,
+            lcp_short_contig=self.encoder_cfg.lcp_short_contig,
         )
 
-    def build(self, accessions: list[Path], index_path: Path):
+    def build(
+        self,
+        accessions: list[Path],
+        index_path: Path,
+        keep: np.ndarray | None = None,
+    ):
         """Embed every chunk of ``accessions`` into index_path/embeddings.fbin
         (+ meta.parquet). The engine's own artifact, if any, is built by
-        engine.build afterwards (run_benchmark / build_*.py)."""
+        engine.build afterwards (run_benchmark / build_*.py).
+
+        ``keep`` (encoder.dedup) is a bool per chunk, in _iter_chunks order:
+        only the chunks it marks are embedded (dedup_chunks, shard_keep)."""
         os.environ["TOKENIZERS_PARALLELISM"] = "false"
         num_gpus = torch.cuda.device_count()
         if num_gpus == 0:
             raise RuntimeError("No GPUs available for building the index.")
 
-        print(f"Pre-counting chunks ({self.encoder_cfg.chunking}, parallel scan)...")
-        total_chunks = count_total_chunks(accessions, *self._chunk_args())
+        chunks = self._iter_chunks(accessions)
+        if keep is None:
+            print(
+                f"Pre-counting chunks ({self.encoder_cfg.chunking}, parallel scan)..."
+            )
+            total_chunks = count_total_chunks(
+                accessions,
+                chunk_size=self.encoder_cfg.max_seq_len,
+                chunk_overlap=self.chunk_overlap,
+                end_window_min_tail_bp=self.end_window_min_tail_bp,
+                min_seq_len=self.min_seq_len,
+                chunking=self.encoder_cfg.chunking,
+                lcp_level=self.encoder_cfg.lcp_level,
+                lcp_short_contig=self.encoder_cfg.lcp_short_contig,
+            )
+        else:
+            # The mask is the count. strict: a mask for other accessions or
+            # another chunking fails here rather than writing a wrong index.
+            total_chunks = int(keep.sum())
+            chunks = (c for c, k in zip(chunks, keep, strict=True) if k)
+            print(f"Dedup: embedding {total_chunks:,} of {len(keep):,} chunks")
         print(f"Total chunks: {total_chunks:,}")
 
         embed_dim = self.model.encode(["ACGT"]).shape[1]
@@ -570,7 +776,7 @@ class DenseIndex(BaseIndex):
         # Submitting all futures at once lets workers race far ahead of the main
         # loop, causing unbounded result accumulation that triggers OOM kills.
         window_size = num_gpus * 2
-        batch_iter = iter(batched(self._iter_chunks(accessions), submission_batch_size))
+        batch_iter = iter(batched(chunks, submission_batch_size))
         total_batches = -(-total_chunks // submission_batch_size)  # ceil div
 
         def _next_future(ex):
@@ -691,7 +897,7 @@ class DenseIndex(BaseIndex):
                     "acc_indices is only supported by the exhaustive search path"
                 )
             hits = self.topk_hits(queries)
-            df = regroup_topk_hits(hits, self.acc_names_flat)
+            df = regroup_topk_hits(hits, self.acc_names_flat, shared=self.shared)
             assert len(df) == len(queries)
             return df
         if acc_indices is None:
@@ -825,7 +1031,10 @@ class DenseIndex(BaseIndex):
         print(f"Index already written to {output_path} during build.")
 
     def index_size_gb(self, index_path: Path):
-        return self.engine.size_gb(index_path, index_path / self.method.index_label)
+        size = self.engine.size_gb(index_path, index_path / self.method.index_label)
+        # A deduplicated index cannot be scored without its shared.parquet.
+        shared = index_path / SHARED_FILE
+        return size + (shared.stat().st_size / (1024**3) if shared.exists() else 0)
 
     @staticmethod
     def merge_shards(

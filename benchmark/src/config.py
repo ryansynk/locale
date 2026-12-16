@@ -133,6 +133,13 @@ class EncoderConfig:
     #
     # lcp: the same cutoff, applied before parsing.
     min_seq_len: int | None = None
+    # Embed each distinct chunk once. A chunk (the exact string, forward
+    # strand) belongs to the first accession that contains it, in the merged
+    # index's accession order; later copies are not embedded, and the other
+    # accessions that contain it are listed in shared.parquet (vector_id,
+    # srr_id), next to meta.parquet. An accession's rows in meta.parquet are
+    # then the vectors it owns.
+    dedup: bool = False
     # Embed through the checkpoint's projection head (the space the
     # contrastive loss trained, of dimension model_args["dim"]) instead of
     # the pooled backbone output. locale only; refused for checkpoints
@@ -231,6 +238,7 @@ class EncoderConfig:
                 else {}
             ),
             **({"project": True} if self.project else {}),
+            **({"dedup": True} if self.dedup else {}),
             # Only under lcp, so every stride index keeps its identity. The
             # cores depend on the lcptools version, so that is part of it.
             **(self._lcp_identity() if self.chunking == "lcp" else {}),
@@ -478,6 +486,17 @@ class DenseMethod:
         _check_label(self.encoder_label, "encoder_label")
         _check_label(self.index_label, "index_label")
         _check_label(self.search_label, "search_label")
+        # Both read an accession's vectors as its meta.parquet rows, which
+        # under dedup are only the ones it owns: exhaustive scans that range,
+        # merged_epsilonnet returns an accession as its first row.
+        if self.encoder.dedup and self.index.engine in (
+            "exhaustive",
+            "merged_epsilonnet",
+        ):
+            raise ValueError(
+                f"model.encoder.dedup is not supported by the "
+                f"{self.index.engine} index"
+            )
 
     def labels(self) -> dict[str, str | None]:
         return {
@@ -620,6 +639,9 @@ class ExperimentConfig:
     shard: int = 0
     num_shards: int = 1
     # all: build what is missing, then search (every shard runs to the end).
+    # dedup: find the chunks that occur more than once (model.encoder.dedup)
+    #   and write dedup.npz + shared.parquet for embed to read, then exit
+    #   (CPU; run with the num_shards the embed will use).
     # embed: build this shard's embeddings (or the whole index when
     #   num_shards is 1) and exit, so GPU nodes are not held for the merge.
     # merge: join every shard_<r>/ into the index and mark it .done (CPU;
@@ -627,7 +649,7 @@ class ExperimentConfig:
     # engine: build shard `shard` of the engine artifact over the merged fbin
     #   (IVF-PQ: one process per GPU, num_shards = model.index.num_shards).
     # search: search an index that is already .done.
-    stage: Literal["all", "embed", "merge", "engine", "search"] = "all"
+    stage: Literal["all", "dedup", "embed", "merge", "engine", "search"] = "all"
     # Smoke-test knob: cap how many accessions enter the index so an end-to-end
     # run finishes in minutes. Leave unset for real runs — a truncated index is
     # still marked .done, so always pair this with a throwaway index_dir.

@@ -6,6 +6,14 @@ regrouped: an accession's score is the max over its vectors in the hit list, and
 every accession absent from the list gets ``MISS_SCORE`` (plot_results
 DEFAULT_SCORE, which its metrics treat as "never returned").
 
+A deduplicated index (encoder.dedup) stores a chunk once, under the first
+accession that contains it, and lists the other accessions that contain it in
+shared.parquet (vector_id, srr_id). There a hit vector counts for its owner
+and for every accession sharing it: the k hits are expanded through that
+table before the max per accession, so more than k (vector, accession) pairs
+may be scored. The hits frame itself is unchanged: k vectors, each under its
+owner.
+
 This lives apart from dense_index so it can be used without pulling in
 torch/CUDA. Nothing here touches a GPU.
 
@@ -126,7 +134,10 @@ def merge_topk_hits(partials: list[pl.DataFrame], top_k: int) -> pl.DataFrame:
 
 
 def regroup_topk_hits(
-    hits: pl.DataFrame, accessions: list[str], k: int | None = None
+    hits: pl.DataFrame,
+    accessions: list[str],
+    k: int | None = None,
+    shared: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Regroup vector hits into the standard per-accession results frame.
 
@@ -134,6 +145,9 @@ def regroup_topk_hits(
     lists are score-descending, so this is "the top-k vectors" -- takes the max
     score per accession, and emits every accession in ``accessions`` order,
     scoring the ones outside the top-k at MISS_SCORE.
+
+    ``shared`` is a deduplicated index's shared.parquet (vector_id, srr_id):
+    each kept hit also scores every accession listed for its vector.
     """
     n_acc = len(accessions)
     acc_to_idx = {a: i for i, a in enumerate(accessions)}
@@ -146,9 +160,13 @@ def regroup_topk_hits(
         .explode("hits")
         .drop_nulls("hits")
         .unnest("hits")
-        .group_by("query_pos", "accession")
-        .agg(pl.col("score").max())
     )
+    if shared is not None:
+        also = flat.join(shared, on="vector_id").select(
+            "query_pos", pl.col("srr_id").alias("accession"), "score"
+        )
+        flat = pl.concat([flat.select("query_pos", "accession", "score"), also])
+    flat = flat.group_by("query_pos", "accession").agg(pl.col("score").max())
     unknown = set(flat["accession"].to_list()) - acc_to_idx.keys()
     if unknown:
         raise ValueError(f"hits name accessions not in the accession list: {unknown}")
