@@ -18,7 +18,14 @@ from src.config import (
     results_file_name,
     run_search_identity,
 )
-from src.dense_index import DenseIndex
+from src.dense_index import (
+    DenseIndex,
+    dedup_chunks,
+    dedup_order,
+    load_dedup,
+    save_dedup,
+    shard_keep,
+)
 from src.download_accessions import download_accessions
 from src.engines import make_engine
 from src.metagraph_index import MetagraphIndex
@@ -34,6 +41,46 @@ def verify_download(accession_ids: list[str], accession_paths: list[Path]):
         raise RuntimeError(
             f"{len(missing)} accessions missing after download: {missing}"
         )
+
+
+def _run_dedup(cfg: ExperimentConfig, accession_paths: list[Path]):
+    """dedup_chunks over the whole index (every shard's accessions, in the
+    merged index's order), written under the encoder's directory. Returns
+    (keep, counts)."""
+    index_path = cfg.model.index_path(cfg.index_dir)
+    order = dedup_order(accession_paths, cfg.num_shards)
+    enc = cfg.model.encoder
+    keep, counts, shared = dedup_chunks(
+        order,
+        chunk_size=enc.max_seq_len,
+        chunk_overlap=enc.chunk_overlap,
+        end_window_min_tail_bp=enc.end_window_min_tail_bp,
+        min_seq_len=enc.min_seq_len,
+        chunking=enc.chunking,
+        lcp_level=enc.lcp_level,
+        lcp_short_contig=enc.lcp_short_contig,
+    )
+    print(
+        f"Dedup: {int(keep.sum()):,} of {len(keep):,} chunks are distinct "
+        f"({len(keep) / max(int(keep.sum()), 1):.3f}x); {len(shared):,} "
+        "(vector, accession) pairs shared"
+    )
+    # One writer: a multi-shard build without a dedup stage has every shard
+    # compute the same result.
+    if cfg.shard == 0:
+        save_dedup(index_path, order, keep, counts, shared)
+    return keep, counts
+
+
+def _build_kwargs(cfg: ExperimentConfig, accession_paths: list[Path]) -> dict:
+    """Extra arguments of index.build: under encoder.dedup this shard's part
+    of the dedup mask, from stage dedup's file or computed now."""
+    if not getattr(getattr(cfg.model, "encoder", None), "dedup", False):
+        return {}
+    index_path = cfg.model.index_path(cfg.index_dir)
+    order = dedup_order(accession_paths, cfg.num_shards)
+    keep, counts = load_dedup(index_path, order) or _run_dedup(cfg, accession_paths)
+    return {"keep": shard_keep(keep, counts, cfg.shard, cfg.num_shards)}
 
 
 def query_file_name(mutation_rate: float) -> str:
@@ -370,6 +417,18 @@ def main(cfg: ExperimentConfig):
         accession_paths = accession_paths[: cfg.max_accessions]
         print(f"[max_accessions] Indexing only {len(accession_paths)} accessions.")
 
+    if cfg.stage == "dedup":
+        if not (dense and method.encoder.dedup):
+            raise ValueError("stage dedup needs model.encoder.dedup: true")
+        order = dedup_order(accession_paths, num_nodes)
+        if node_rank != 0:
+            print("[stage dedup] is one process: nothing to do on this shard.")
+        elif load_dedup(index_path, order) is not None:
+            print(f"Dedup already written: {index_path}")
+        else:
+            _run_dedup(cfg, accession_paths)
+        return
+
     queries: pl.DataFrame = pl.read_parquet(queries_path)
     # subsample queries if needed
     queries = queries.sample(min(cfg.num_queries, len(queries)), seed=cfg.random_seed)
@@ -389,7 +448,9 @@ def main(cfg: ExperimentConfig):
                 print(
                     f"[Node {node_rank}/{num_nodes}] Building shard from {len(node_accessions)} accessions..."
                 )
-                index.build(node_accessions, shard_path)
+                index.build(
+                    node_accessions, shard_path, **_build_kwargs(cfg, accession_paths)
+                )
                 index.save(shard_path)
                 (shard_path / DONE_FILE).touch()
 
@@ -415,7 +476,9 @@ def main(cfg: ExperimentConfig):
                 type(index).merge_shards(index_path, num_nodes)
                 (index_path / DONE_FILE).touch()
         else:
-            index.build(accession_paths, index_path)
+            index.build(
+                accession_paths, index_path, **_build_kwargs(cfg, accession_paths)
+            )
             index.save(index_path)
             (index_path / DONE_FILE).touch()
 
@@ -483,7 +546,9 @@ def main(cfg: ExperimentConfig):
                 sys.exit(0)
         else:
             hits = index.topk_hits(queries)
-        results = regroup_topk_hits(hits, index.indexed_accessions())
+        results = regroup_topk_hits(
+            hits, index.indexed_accessions(), shared=index.shared
+        )
         avg_time = -1.0
     elif multi_node_search:
         if cfg.do_timing:

@@ -12,9 +12,11 @@ from src.config import (
     DenseMethod,
     EncoderConfig,
     ExactIndex,
+    ExhaustiveIndex,
     ExperimentConfig,
     INDEX_TYPES,
     IVFPQIndex,
+    MergedEpsilonNetIndex,
     MetagraphConfig,
     MMseqs2Config,
     RaBitQIndex,
@@ -72,6 +74,21 @@ class TestEncoderConfig:
         assert "min_seq_len" not in EncoderConfig(name="locale").identity()
         enc = EncoderConfig(name="locale", min_seq_len=100)
         assert enc.identity()["min_seq_len"] == 100
+
+    @pytest.mark.parametrize(
+        "index", [ExhaustiveIndex(), MergedEpsilonNetIndex()], ids=lambda i: i.engine
+    )
+    def test_dedup_refuses_indexes_that_read_accession_row_ranges(self, index):
+        enc = EncoderConfig(name="locale", dedup=True)
+        with pytest.raises(ValueError, match="dedup is not supported"):
+            DenseMethod(encoder=enc, index=index)
+        DenseMethod(encoder=EncoderConfig(name="locale"), index=index)
+        DenseMethod(encoder=enc, index=ExactIndex())
+
+    def test_dedup_identity_only_when_set(self):
+        # Off keeps the identity of every index built before the option.
+        assert "dedup" not in EncoderConfig(name="locale").identity()
+        assert EncoderConfig(name="locale", dedup=True).identity()["dedup"] is True
 
     @pytest.mark.parametrize("bad", [0, -1])
     def test_min_seq_len_must_be_positive(self, bad):
