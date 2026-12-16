@@ -428,6 +428,22 @@ class QuantizedExactIndex:
     top_k: int = 100
 
 
+@dataclass
+class JasperIndex:
+    """Jasper GPU Vamana graph (src/jasper_index.py; optional dependency):
+    n_neighbors edges per vector (8, 16, 32 or 64) pruned with alpha, over an
+    fp16 copy of the vectors, on one GPU, under L2 (unit-norm vectors only).
+    Searched with a beam of beam_width (top_k <= beam_width < 1984)."""
+
+    BUILD: ClassVar[tuple[str, ...]] = ("n_neighbors", "alpha")
+    SEARCH: ClassVar[tuple[str, ...]] = ("top_k", "beam_width")
+    engine: Literal["jasper"] = "jasper"
+    top_k: int = 100
+    n_neighbors: int = 64
+    alpha: float = 1.2
+    beam_width: int = 256
+
+
 IndexConfig = Union[
     ExactIndex,
     ExhaustiveIndex,
@@ -440,6 +456,7 @@ IndexConfig = Union[
     PCAIndex,
     WhitenIndex,
     QuantizedExactIndex,
+    JasperIndex,
 ]
 INDEX_TYPES: tuple[type, ...] = (
     ExactIndex,
@@ -453,6 +470,7 @@ INDEX_TYPES: tuple[type, ...] = (
     PCAIndex,
     WhitenIndex,
     QuantizedExactIndex,
+    JasperIndex,
 )
 
 
@@ -494,8 +512,7 @@ class DenseMethod:
             "merged_epsilonnet",
         ):
             raise ValueError(
-                f"model.encoder.dedup is not supported by the "
-                f"{self.index.engine} index"
+                f"model.encoder.dedup is not supported by the {self.index.engine} index"
             )
 
     def labels(self) -> dict[str, str | None]:

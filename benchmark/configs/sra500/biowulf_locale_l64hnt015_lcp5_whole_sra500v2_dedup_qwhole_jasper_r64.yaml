@@ -1,0 +1,48 @@
+# Jasper GPU graph index (src/jasper_index.py) over the deduplicated LCP index
+# of biowulf_locale_l64hnt015_lcp5_whole_sra500v2_dedup_qwhole.yaml: the same
+# encoder identity, so the vectors (81,550,070 x 256) are that config's and
+# only the index and search differ. Results compare directly with its exact
+# top-100.
+#
+# A Vamana graph with 64 edges per vector over an fp16 copy of the vectors,
+# about 63 GB on one GPU (plus 10 GB of workspace during the build), searched
+# with a beam of 512. The jasper package is an optional dependency built from
+# source; the install steps are at the top of src/jasper_index.py.
+#
+# The graph lives on one GPU, so the other GPUs of the node only help with
+# embedding. beam_width is a search field: another value needs its own
+# search_label and reuses the built graph.
+model:
+  encoder:
+    name: locale
+    checkpoint_path: /data/synkrp/locale/checkpoints/0a2wksrg/checkpoint2666.pth.tar
+    pooling: mean
+    chunking: lcp
+    lcp_level: 5
+    lcp_short_contig: whole
+    max_seq_len: 128
+    chunk_overlap: 64
+    end_window_min_tail_bp: 30
+    min_seq_len: 150
+    dedup: true
+    project: true
+    batch_size: 3500
+    device: cuda
+    both_strands: true
+    query_chunking: whole
+    query_stride: 32
+  index:
+    engine: jasper
+    top_k: 100
+    n_neighbors: 64
+    alpha: 1.2
+    beam_width: 512
+  encoder_label: locale@ft-l64-hn-t015-proj-lcp5-whole-endwin30-minlen150-dedup
+  index_label: jasper-r64-a1.2
+  search_label: top100-bw512-qwhole
+
+dataset_name: sra500v2
+dataset_dir: /data/synkrp/locale-data/constructed/sra500/bundle
+index_dir: /data/synkrp/locale/benchmark/indexes/sra500
+results_dir: /data/synkrp/locale/benchmark/results/sra500
+mutation_rate: 0.0

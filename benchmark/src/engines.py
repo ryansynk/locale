@@ -19,6 +19,7 @@ from .config import (
     ExhaustiveIndex,
     IVFPQIndex,
     IVFRaBitQIndex,
+    JasperIndex,
     RaBitQIndex,
     EpsilonNetIndex,
     MergedEpsilonNetIndex,
@@ -74,4 +75,8 @@ def make_engine(index_cfg):
         from .quantized_exact import QuantizedExactEngine
 
         return QuantizedExactEngine(index_cfg)
+    if isinstance(index_cfg, JasperIndex):
+        from .jasper_index import JasperEngine
+
+        return JasperEngine(index_cfg)
     raise TypeError(f"no engine for index config {type(index_cfg).__name__}")

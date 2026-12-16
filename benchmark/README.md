@@ -135,7 +135,9 @@ nearest index *vectors* are retrieved, grouped by accession, each accession is
 scored by its max hit and the accessions are ranked; accessions with no hit
 get the miss sentinel (-2.0) and rank below every scored one. The vector
 engine is `model.index.engine`: `exact` (fp32 scan), `rabitq` (1-bit RaBitQ
-codes), `ivfpq` (cuVS GPU IVF-PQ) or `ivfrabitq` (faiss IVF + RaBitQ). Each
+codes), `ivfpq` (cuVS GPU IVF-PQ), `ivfrabitq` (faiss IVF + RaBitQ) or `jasper`
+(Jasper GPU Vamana graph on one GPU; needs the separately built `jasper`
+package, see `src/jasper_index.py`). Each
 index label has its own results subtree, so the results never overwrite an
 exhaustive run's.
 
