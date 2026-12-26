@@ -1,0 +1,48 @@
+# sra4571 twin of configs/sra500/biowulf_locale_l64hnt015_lcp5_whole_sra500v2_dedup_qwhole.yaml:
+# the best fine-tuned checkpoint (0a2wksrg), LCP level-5 chunks, deduplicated
+# (model.encoder.dedup), 256-d projection, whole-query search. The model block
+# is that config's; only the dataset, index and results paths differ.
+#
+# Expected size, scaled from sra500 by contig bytes (276 GB vs 22.9 GB): about
+# 1.37 B chunks, at most about 0.98 B distinct, so up to ~1.0 TB of fp32
+# (the same again in shards until the merge finishes).
+#
+# Order of the steps (all with the same NUM_SHARDS, 32 by default):
+#   sbatch slurm_scripts/biowulf_sra4571_dedup.sbatch        CPU: hash + count
+#   biowulf_sra4571_embed.sbatch as an array, afterok the dedup job
+#   biowulf_sra4571_merge.sbatch 32, afterok the embed array
+#   biowulf_sra4571_search.sbatch <rate> <this config>, afterok the merge
+# The dedup job must finish before any embed task starts: a shard that finds
+# no dedup.npz hashes the whole dataset itself, on its GPU node.
+model:
+  encoder:
+    name: locale
+    checkpoint_path: /data/synkrp/locale/checkpoints/0a2wksrg/checkpoint2666.pth.tar
+    pooling: mean
+    chunking: lcp
+    lcp_level: 5
+    lcp_short_contig: whole
+    max_seq_len: 128
+    chunk_overlap: 64
+    end_window_min_tail_bp: 30
+    min_seq_len: 150
+    dedup: true
+    project: true
+    batch_size: 3500
+    device: cuda
+    both_strands: true
+    query_chunking: whole
+    query_stride: 32
+  index:
+    engine: exact
+    top_k: 100
+  encoder_label: locale@ft-l64-hn-t015-proj-lcp5-whole-endwin30-minlen150-dedup
+  index_label: exact
+  search_label: top100-qwhole
+
+dataset_name: sra4571
+dataset_dir: /data/synkrp/locale-data/constructed/sra4571/bundle
+index_dir: /data/synkrp/locale/benchmark/indexes/sra4571
+results_dir: /data/synkrp/locale/benchmark/results/sra4571
+mutation_rate: 0.0
+num_queries: 1000
